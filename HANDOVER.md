@@ -1,0 +1,127 @@
+# Zag: Handover
+
+Drop this file at the repo root. It is written so you (or Zed's agent) can start without the original chat.
+
+## 1. What Zag is
+
+A workflow tool for Rust compiler contributors. It is **not** a compiler fork. It prototypes ideas for rustc out-of-tree, then prepares upstream PRs against `rust-lang/rust`.
+
+The name is a pun on Zig, whose features inspire the first experiments.
+
+## 2. First experiments (priority order)
+
+1. **mold as default linker** (start here). Smallest PR, no compiler redesign needed.
+2. **C passthrough**: accept `.c` files in the driver and hand them to clang, like `zig cc`.
+3. **Cross-compilation as a first-class feature**: bundled linker plus sysroot per target, zero configuration.
+4. **Rust-native codegen** (later): look at `rustc_codegen_cranelift` as the answer to "LLVM is C++".
+
+## 3. Facts to rely on (verified Nov 2026)
+
+- mold (`github.com/rui314/mold`) is now **written in Rust**. It builds with Cargo, needs Rust 1.95+, and still needs a C compiler present to build.
+- It supports ELF and has a `macho` directory. **Mach-O maturity is unchecked.**
+- Its README benchmarks (Aug 2026, maintainer-run) claim about 4.9x faster than LLD and 1.9x faster than Wild at the median. **Re-run these yourself before citing them in a PR.**
+- Wild now lives at `github.com/wild-linker/wild`. It fails to link several large programs in mold's benchmarks, so it is the less complete option.
+- MIT license, so bundling mold is fine.
+- rustc already ships `rust-lld` and uses it by default on some targets. Read that history and the `-Zlinker-features` flag before proposing a new default.
+- LLVM stays C++. Swapping the linker removes one non-Rust tool, not all of them.
+- Cross-compilation pain in Rust is mostly **linker, libc and sysroot**, not the compiler. `cargo-zigbuild` already exploits Zig's bundled toolchain.
+
+## 4. Decisions made
+
+- **Prototype in Rust, not OCaml.** An OCaml prototype cannot reuse HIR, MIR or `TyCtxt`, so every idea would be written twice. Use:
+  - an out-of-tree driver with `#![feature(rustc_private)]` (like Clippy and Miri)
+  - `a-mir-formality` for type-system ideas
+  - Miri for semantics ideas
+- OCaml is optional, for language-design sketches only. If used, it is a tool dependency, **not** a submodule.
+- Rust upstream is a **shallow, blobless submodule** at `vendor/rust`.
+- Pin a nightly per experiment, since `rustc_private` drivers break on nightly bumps.
+
+## 5. Repo layout
+
+```
+zag/
+├── Cargo.toml                # workspace
+├── HANDOVER.md
+├── crates/
+│   ├── zag-cli/              # `zag` binary
+│   ├── zag-driver/           # rustc_private driver
+│   └── zag-proto/            # shared helpers
+├── experiments/
+│   └── linker-mold/          # first experiment
+├── vendor/
+│   └── rust/                 # submodule: rust-lang/rust
+└── patches/                  # per-experiment format-patch series
+```
+
+## 6. Setup commands
+
+```sh
+git init zag && cd zag
+git submodule add --depth 1 https://github.com/rust-lang/rust vendor/rust
+git submodule update --init --depth 1 --filter=blob:none
+cargo new --lib crates/zag-proto
+cargo new crates/zag-cli
+cargo new --lib crates/zag-driver
+```
+
+Then create a workspace `Cargo.toml` listing the three crates.
+
+Build config for the compiler (`vendor/rust/bootstrap.toml`; older checkouts call it `config.toml`):
+
+```toml
+[llvm]
+download-ci-llvm = true
+
+[rust]
+incremental = true
+```
+
+Build stage 1 with `./x.py build library` (or `./x build` on newer checkouts). Expect a long first build.
+
+## 7. `zag` CLI, planned commands
+
+| Command | Purpose |
+|---|---|
+| `zag sync` | Update the submodule to upstream and rebase experiment branches |
+| `zag new <idea>` | Create an experiment dir, driver skeleton and submodule branch |
+| `zag build` | Run bootstrap with the tuned config |
+| `zag test <idea>` | Run relevant UI tests, then `tidy` and `rustfmt` |
+| `zag pr` | Bless tests, squash, generate PR description (and MCP text if needed) |
+
+Implement `sync`, `new`, `build` first. Shell out to git and `x.py`; do not reimplement them.
+
+## 8. First task: `experiments/linker-mold`
+
+Goal: show whether mold can be the default Linux linker without regressions.
+
+1. Build mold: `cargo build --release` in a mold checkout.
+2. Manual baseline in a test project's `.cargo/config.toml`:
+   ```toml
+   [target.'cfg(target_os = "linux")']
+   linker = "clang"
+   rustflags = ["-C", "link-arg=-fuse-ld=/abs/path/to/mold"]
+   ```
+3. Benchmark harness: link 3 to 5 real Rust projects with LLD, mold and Wild. Record wall time, failures and output size.
+4. Run the rustc UI tests that involve linking with mold as the linker and note failures.
+5. Read the existing `rust-lld` default and `-Zlinker-features` flag in `compiler/rustc_codegen_ssa` before touching rustc.
+6. Write up results. Decide whether an MCP is needed.
+
+## 9. Process notes for upstream
+
+- Large or policy-level changes need an **MCP (Major Change Proposal)** or compiler-team discussion before a PR. Changing a default linker almost certainly qualifies.
+- Run `tidy`, `rustfmt` and the relevant UI tests before pushing.
+- Bless UI test output deliberately, and review the diff.
+
+## 10. Open questions
+
+- Is mold's Mach-O support good enough for macOS targets?
+- Does mold handle every linker flag rustc passes (check `-Zlinker-features`, version scripts, `--gc-sections` interactions)?
+- How should rustc distribute mold: bundled in rustup components, or found on the system?
+- C passthrough: shell out to clang or link against libclang?
+
+## 11. Working in Zed
+
+- Open the repo root. rust-analyzer needs rustc sources: `rustup component add rustc-dev llvm-tools` on the pinned nightly.
+- Add a `rust-toolchain.toml` per experiment to pin the nightly.
+- For `vendor/rust`, use its own `rust-analyzer` setup (`./x.py setup` offers an editor config).
+- Use Zed's tasks (`.zed/tasks.json`) to wrap `zag build` and `zag test`.
