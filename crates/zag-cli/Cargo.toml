@@ -1,0 +1,8 @@
+[package]
+name = "zag-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zag-proto = { path = "../zag-proto" }

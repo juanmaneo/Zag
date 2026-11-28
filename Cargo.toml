@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zag-cli",
+    "crates/zag-driver",
+    "crates/zag-proto",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/zag-dev/zag"
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+incremental = false
