@@ -138,6 +138,11 @@ Goal: link a Rust std binary against Relibc on Linux and catalogue the gaps.
 - Run `tidy`, `rustfmt` and the relevant UI tests before pushing.
 - Bless UI test output deliberately, and review the diff.
 
+### Git policy for this repo
+
+- **Always commit** work as it lands; keep the tree clean.
+- **Never push.** Pushing `zag` itself — and pushing branches to a rustc fork to open upstream PRs — is a deliberate human action, never an agent step.
+
 ## 10. Open questions
 
 - Is mold's Mach-O support good enough for macOS targets?
