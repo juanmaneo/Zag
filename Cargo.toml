@@ -6,6 +6,14 @@ members = [
     "crates/zag-proto",
     "xtask",
 ]
+exclude = [
+    # benchmark checkouts for experiments/linker-mold (see bench.sh); cargo's
+    # exclude matching needs exact paths here, globs do not work
+    "experiments/linker-mold/bench/projects/fd",
+    "experiments/linker-mold/bench/projects/ripgrep",
+    "experiments/linker-mold/bench/projects/bat",
+    "experiments/linker-mold/bench/projects/tokei",
+]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,3 +1,9 @@
 [submodule "vendor/rust"]
 	path = vendor/rust
 	url = https://github.com/rust-lang/rust
+[submodule "experiments/linker-mold/mold"]
+	path = experiments/linker-mold/mold
+	url = https://github.com/rui314/mold
+[submodule "experiments/linker-mold/wild"]
+	path = experiments/linker-mold/wild
+	url = https://github.com/wild-linker/wild
