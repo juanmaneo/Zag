@@ -1,10 +1,6 @@
-#![feature(rustc_private)]
-
-/// Out-of-tree rustc driver for Zag experiments.
-//!
-/// This crate uses `#![feature(rustc_private)]` to access rustc internals,
-//! similar to Clippy and Miri.
+//! Thin binary wrapper; all logic lives in the library so it can be tested.
+//! Excluded from coverage via `cargo xtask coverage`.
 
 fn main() {
-    println!("zag-driver: rustc_private driver placeholder");
+    println!("{}", zag_driver::banner());
 }

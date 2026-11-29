@@ -1,0 +1,3 @@
+# `cargo xtask <task>` runs the xtask crate (build/CI tasks in Rust).
+[alias]
+xtask = "run -p xtask --"

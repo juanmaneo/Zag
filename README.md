@@ -1,8 +1,14 @@
-# Zag: Handover
+# Zag
 
-Drop this file at the repo root. It is written so you (or Zed's agent) can start without the original chat.
+A workflow tool for Rust compiler contributors. Zag is **not** a compiler fork. It prototypes ideas for rustc out-of-tree, then prepares upstream PRs against `rust-lang/rust`.
+
+The name is a pun on Zig, whose features inspire the first experiments.
+
+This file doubles as the project handover: it is written so a contributor (or Zed's agent) can start without the original chat.
 
 ## 1. What Zag is
+
+See the summary above; details below.
 
 A workflow tool for Rust compiler contributors. It is **not** a compiler fork. It prototypes ideas for rustc out-of-tree, then prepares upstream PRs against `rust-lang/rust`.
 
@@ -14,6 +20,7 @@ The name is a pun on Zig, whose features inspire the first experiments.
 2. **C passthrough**: accept `.c` files in the driver and hand them to clang, like `zig cc`.
 3. **Cross-compilation as a first-class feature**: bundled linker plus sysroot per target, zero configuration.
 4. **Rust-native codegen** (later): look at `rustc_codegen_cranelift` as the answer to "LLVM is C++".
+5. **Relibc as libc** (from RedoxOS): prototype using Relibc as the default libc. Much bigger lift than the linker swap; see facts below.
 
 ## 3. Facts to rely on (verified Nov 2026)
 
@@ -25,6 +32,12 @@ The name is a pun on Zig, whose features inspire the first experiments.
 - rustc already ships `rust-lld` and uses it by default on some targets. Read that history and the `-Zlinker-features` flag before proposing a new default.
 - LLVM stays C++. Swapping the linker removes one non-Rust tool, not all of them.
 - Cross-compilation pain in Rust is mostly **linker, libc and sysroot**, not the compiler. `cargo-zigbuild` already exploits Zig's bundled toolchain.
+- Relibc (`gitlab.redox-os.org/redox-os/relibc`, GitHub mirror `redox-os/relibc`) is a portable C standard library **written in Rust**, MIT licensed. Verified from its README (Nov 2026):
+  - Supports **Redox OS and Linux**; architectures: i586, x86_64, aarch64, riscv64gc.
+  - Ships its own dynamic loader (`src/ld_so`) and crt runtime (`crt0`, `crti`, `crtn`) — a full replacement stack, not just a libc.a.
+  - Generates C headers with `cbindgen`; builds with `make all` (needs `cbindgen` and `expect` installed).
+  - Tests run on a Linux host via `./check.sh --test --host` — usable as our compatibility smoke test.
+  - Caveat: it is "under heavy development" and mainly designed for Redox; Linux support goes through the `sc` crate. Glibc API coverage is partial, so "default libc for Linux" is a long-horizon goal, not a quick PR.
 
 ## 4. Decisions made
 
@@ -41,13 +54,16 @@ The name is a pun on Zig, whose features inspire the first experiments.
 ```
 zag/
 ├── Cargo.toml                # workspace
-├── HANDOVER.md
+├── README.md
+├── .cargo/config.toml        # `cargo xtask` alias
+├── rust-toolchain.toml       # pinned nightly for the workspace
 ├── crates/
-│   ├── zag-cli/              # `zag` binary
-│   ├── zag-driver/           # rustc_private driver
+│   ├── zag-cli/              # `zag` binary (logic in lib.rs, thin main.rs)
+│   ├── zag-driver/           # rustc_private driver (logic in lib.rs)
 │   └── zag-proto/            # shared helpers
 ├── experiments/
 │   └── linker-mold/          # first experiment
+├── xtask/                    # build/CI tasks: coverage, ci
 ├── vendor/
 │   └── rust/                 # submodule: rust-lang/rust
 └── patches/                  # per-experiment format-patch series
@@ -106,6 +122,16 @@ Goal: show whether mold can be the default Linux linker without regressions.
 5. Read the existing `rust-lld` default and `-Zlinker-features` flag in `compiler/rustc_codegen_ssa` before touching rustc.
 6. Write up results. Decide whether an MCP is needed.
 
+## 8b. Later task: `experiments/libc-relibc`
+
+Goal: link a Rust std binary against Relibc on Linux and catalogue the gaps.
+
+1. Build Relibc for `x86_64-unknown-linux-gnu` on the host (`make all`), producing a sysroot with its `ld.so` and crt objects.
+2. Define a custom target spec (JSON target or `-Zbuild-std` with a patched spec) pointing at the Relibc sysroot: linker flavor, pre/post-link objects, and `libc` linkage.
+3. Link a hello-world `std` binary; record every missing symbol and ABI mismatch.
+4. Run Relibc's own test suite on the host (`./check.sh --test --host`) as the compatibility baseline.
+5. Write up: which std assumptions break (pthread, TLS, unwinding, `dlopen`), and whether a `tier-X`-style target spec could ever be upstreamed. Almost certainly needs an MCP plus t-compiler/t-lang discussion; coordinate with the Redox team, who already maintain a `x86_64-unknown-redox` target in rustc.
+
 ## 9. Process notes for upstream
 
 - Large or policy-level changes need an **MCP (Major Change Proposal)** or compiler-team discussion before a PR. Changing a default linker almost certainly qualifies.
@@ -118,6 +144,7 @@ Goal: show whether mold can be the default Linux linker without regressions.
 - Does mold handle every linker flag rustc passes (check `-Zlinker-features`, version scripts, `--gc-sections` interactions)?
 - How should rustc distribute mold: bundled in rustup components, or found on the system?
 - C passthrough: shell out to clang or link against libclang?
+- Relibc: can it satisfy everything `std` assumes on Linux (TLS, unwinding, pthread semantics, dlopen)? Its own ld.so would also interact with the mold experiment (different `DT_NEEDED`/interp layout than glibc's).
 
 ## 11. Working in Zed
 
@@ -125,3 +152,22 @@ Goal: show whether mold can be the default Linux linker without regressions.
 - Add a `rust-toolchain.toml` per experiment to pin the nightly.
 - For `vendor/rust`, use its own `rust-analyzer` setup (`./x.py setup` offers an editor config).
 - Use Zed's tasks (`.zed/tasks.json`) to wrap `zag build` and `zag test`.
+
+## 12. Coverage and CI (xtask)
+
+Build/CI tasks live in the `xtask` crate (the xtask pattern: no Makefiles, no
+bash). Run via the cargo alias:
+
+- `cargo xtask coverage` — runs `cargo-llvm-cov` and **fails unless coverage is
+  100% for files, lines, regions and functions**.
+- `cargo xtask ci` — `cargo fmt --check`, `cargo clippy -D warnings`, then
+  coverage. This is the gate every change must pass.
+
+Conventions that make 100% reachable:
+
+- All logic lives in `lib.rs`; every `src/main.rs` is a thin wrapper and is
+  excluded from coverage (`--ignore-filename-regex=src/main\.rs$`).
+- Error paths are tested for real: read-only dirs for `fs` errors, fake `./x`
+  scripts for bootstrap outcomes, a bogus program name for spawn failures, and
+  throwaway git repos (with local-path submodules) for `sync`/`new`.
+- `cargo-llvm-cov` is installed automatically on first `cargo xtask coverage`.

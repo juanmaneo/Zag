@@ -1,0 +1,6 @@
+# The workspace contains a rustc_private driver (crates/zag-driver), which only
+# builds on nightly. Pin it here so `cargo build` works out of the box.
+# Bump deliberately; rustc_private drivers break on nightly bumps.
+[toolchain]
+channel = "nightly"
+components = ["rustc-dev", "llvm-tools"]

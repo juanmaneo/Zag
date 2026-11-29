@@ -1,0 +1,6 @@
+# Pin the nightly used by this experiment.
+# rustc_private drivers break on nightly bumps; bump this deliberately and
+# re-verify the driver builds (README.md section 4).
+[toolchain]
+channel = "nightly"
+components = ["rustc-dev", "llvm-tools"]
