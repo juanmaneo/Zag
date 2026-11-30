@@ -1,0 +1,5 @@
+linker,expected,status,bytes,detail
+ld,PASS,PASS,9128864,race_detected
+lld,PASS,PASS,9456304,race_detected
+mold,PASS,PASS,10389408,race_detected
+wild,PASS,PASS,8817328,race_detected

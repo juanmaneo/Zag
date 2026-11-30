@@ -1,39 +1,34 @@
 # mold linker experiment results
 
 **Updated:** 2026-11-30  
-**Status:** Linux x86_64 compatibility smoke test; no recommendation to change rustc's linker default yet.
+**Status:** Linux x86_64 compatibility and linker-feature smoke tests; no recommendation to change rustc's linker default yet.
 
 ## Environment and method
 
 - Host: Linux x86_64, 16 CPUs; Rust 1.102.0-nightly, Clang 23.1.5.
-- Linkers: GNU ld 2.47, system LLD, mold 3.0.0 (`331ac66`), Wild (`fd95681`).
+- Linkers: GNU ld 2.47, rustc's bundled LLD (rust-lld), mold 3.0.0 (`331ac66`), Wild (`fd95681`).
 - Projects: `fd`, `ripgrep`, `bat`, and `tokei`; shallow checkouts under ignored `bench/projects/`.
-- For each project, Cargo builds once to warm dependencies, then rebuilds the leaf crate once while the shim captures rustc's linker arguments and preserves the file inputs. Each linker gets one unmeasured replay, followed by eight measured replays per project in a newly randomized linker order each round.
+- For each project, Cargo builds once to warm dependencies, then rebuilds the leaf crate once while the shim captures rustc's linker arguments and preserves the file inputs. Each linker gets one unmeasured replay, followed by eight measured replays per project/linker in a newly randomized linker order each round.
 - `linker_ms` measures the Clang-driver-plus-linker process. `build_ms` is the separate Cargo leaf rebuild used to generate the object inputs; it is not included in linker timings.
+- A `strace` identity check runs on the unmeasured replay and aborts if the selected linker did not execute. The corrected shim removes rustc's later `-fuse-ld=lld` before invoking Clang, so `ZAG_LD` wins. `lld` intentionally resolves to the toolchain's `gcc-ld/ld.lld` wrapper and `rust-lld` binary.
 - Randomized order and per-linker warmups reduce fixed-order and first-use bias. CPU frequency, other host load, and filesystem caches are not controlled; these are repeated samples from one host/session, not independent cold runs.
 
-Raw data: [`results/results.csv`](results/results.csv). Feature compatibility data: [`results/feature-smoke.csv`](results/feature-smoke.csv). Environment and revisions: [`results/env.txt`](results/env.txt).
+Raw data: [`results/results.csv`](results/results.csv). Feature compatibility data: [`results/feature-smoke.csv`](results/feature-smoke.csv). TSan data: [`results/tsan-smoke.csv`](results/tsan-smoke.csv). Environment and revisions: [`results/env.txt`](results/env.txt).
 
-| Project | GNU ld median (range) | LLD median (range) | mold median (range) | Wild median (range) | Binary bytes |
+| Project | GNU ld median (range) | LLD median (range) | mold median (range) | Wild median (range) | Binary bytes (ld / LLD / mold / Wild) |
 |---|---:|---:|---:|---:|---:|
-| fd | 79 ms (75–84) | 81.5 ms (77–85) | 79 ms (76–94) | 80.5 ms (74–83) | 4,132,336 |
-| ripgrep | 107 ms (102–117) | 105.5 ms (101–112) | 106.5 ms (103–109) | 109.5 ms (102–115) | 31,267,456 |
-| bat | 73.5 ms (69–82) | 72.5 ms (69–77) | 71.5 ms (69–90) | 73.5 ms (72–84) | 7,838,360 |
-| tokei | 83 ms (79–97) | 80.5 ms (79–91) | 78 ms (77–92) | 84 ms (78–87) | 5,412,272 |
+| fd | 392.5 ms (362–413) | 75.5 ms (63–81) | 70.5 ms (66–78) | 53.5 ms (48–58) | 4,127,104 / 4,127,104 / 4,127,104 / 4,127,104 |
+| ripgrep | 662 ms (636–705) | 100.5 ms (89–112) | 109.5 ms (103–111) | 66.5 ms (61–71) | 30,786,704 / 30,786,704 / 30,786,704 / 30,786,704 |
+| bat | 384.5 ms (357–405) | 75 ms (70–78) | 144.5 ms (75–212) | 63 ms (52–78) | 7,833,864 / 7,833,864 / 7,833,864 / 7,833,864 |
+| tokei | 308 ms (287–336) | 77 ms (70–83) | 104.5 ms (94–245) | 59.5 ms (56–64) | 5,385,488 / 5,385,488 / 5,385,488 / 5,385,488 |
 
-All 128 measured linker replays succeeded. Executable size was identical across linkers within each project.
+All 128 measured linker replays succeeded. The four binaries for each project have equal sizes in this run. The per-project medians and ranges are descriptive only: the GNU ld results are substantially slower, while mold is not consistently faster than LLD or Wild in this small workload set. The unusually wide mold ranges for `bat` and `tokei` reinforce that these samples do not establish a reliable performance ranking.
 
-## Interpretation and caveats
-
-The link times remain close and ranges overlap substantially. Mold is not consistently faster than LLD or system GNU ld: medians differ by only a few milliseconds, while several within-linker ranges are wider. This small sample does **not** establish a meaningful performance advantage; do not cite it as a general performance claim or compare it to maintainer-run benchmarks. It establishes that the four real projects link successfully on this Linux host with the tested revisions and arguments.
-
-The benchmark still does not cover a broad workload set, other architectures/distributions, or independent cold runs. Linker replay reuses identical saved object/library inputs and is more focused than timing a Cargo build. The randomized order is an improvement over the original fixed order, but host load and cache state remain uncontrolled. A publishable performance claim needs a larger, preselected workload set and repetitions across independent machines/sessions.
-
-The initial one-sample CSV and the earlier interrupted full-Cargo timings were replaced; current `results.csv` contains 128 linker-only samples (four projects × four linkers × eight rounds).
+The benchmark does not cover a broad workload set, other architectures/distributions, or independent cold runs. Linker replay reuses identical saved object/library inputs and is more focused than timing a Cargo build. Host load and cache state remain uncontrolled. A publishable performance claim needs a larger, preselected workload set and repetitions across independent machines/sessions. These numbers replace the earlier invalid results: the old shim let rustc's later `-fuse-ld=lld` override the selected linker, so every old benchmark row had actually used LLD.
 
 ## Linker-feature smoke matrix
 
-`feature-smoke.sh` compiled and ran a small Rust program with GNU ld, LLD, mold, and Wild. All 24 linker/feature combinations passed. The matrix is intentionally a compatibility smoke test, not a performance measurement:
+`feature-smoke.sh` compiled and ran a small Rust program with GNU ld, LLD, mold, and Wild. The 36 linker/feature cases produced 33 passes and three expected link failures. This is a compatibility smoke test, not a performance measurement:
 
 | Feature | Check |
 |---|---|
@@ -43,14 +38,27 @@ The initial one-sample CSV and the earlier interrupted full-Cargo timings were r
 | Section GC | explicit `--gc-sections`; program runs |
 | Version script | export allowlist exposes `zag_exported`, hides `zag_hidden` |
 | AddressSanitizer | deliberately triggered heap OOB is reported by ASan |
+| Linker-plugin LTO, explicit plugin | `-C linker-plugin-lto=/usr/lib/LLVMgold.so -C lto=thin`; all linkers pass |
+| Linker-plugin LTO, rustc auto mode | `-C linker-plugin-lto -C lto=thin`; LLD passes, GNU ld, mold, and Wild fail as expected |
+| Linker-plugin LTO, Clang `-flto` | `-C linker-plugin-lto -C lto=thin -C link-arg=-flto`; all linkers pass |
 
-Raw outcomes are in [`results/feature-smoke.csv`](results/feature-smoke.csv); per-case compiler and runtime logs remain under the ignored `bench/feature-smoke/` directory. LTO here is rustc's regular fat-LTO path; this does not test linker-plugin LTO.
+Rustc's linker-plugin auto mode passes `-plugin-opt` arguments but does not supply a `-plugin` path. GNU ld reports `bad -plugin-opt option`; mold says the `-plugin` option was not provided; Wild reports that the LLVM-IR input has no linker plugin. LLD reads the LLVM bitcode natively and succeeds. Supplying the explicit `LLVMgold.so` path works with all four linkers. Adding `-flto` to the Clang link line also works with all four. Verbose Clang output suggests Clang then passes `-plugin <LLVMgold.so>` to the linker; this is an inference from that output, not checked against Clang's source.
+
+mold does implement the LLVM linker-plugin interface (`mold/elf/lto.rs` loads a plugin from `-plugin`); the failing auto-mode case is about rustc/driver plugin discovery, not mold lacking plugin support. The explicit-plugin tests produced LLVM IR bitcode inputs (`-save-temps` verification in the direct-rustc probe).
+
+Raw outcomes are in [`results/feature-smoke.csv`](results/feature-smoke.csv); per-case compiler and runtime logs remain under ignored `bench/feature-smoke/`.
+
+## ThreadSanitizer smoke test
+
+`tsan-smoke.sh` builds `std` with `-Zbuild-std=std,panic_abort` and `-Zsanitizer=thread`, then relinks the leaf program per linker. Plain prebuilt `std` is not ABI-compatible with this TSan probe, so the standard library must be instrumented too. The test intentionally creates a data race between two threads.
+
+GNU ld, LLD, mold, and Wild all built distinct binaries and all four executions exited with TSan's expected status 66 while reporting `ThreadSanitizer: data race`. This confirms the linker outputs are distinct and pass this basic TSan check; it is not a broader sanitizer-compatibility certification. AddressSanitizer is covered in the feature matrix. MemorySanitizer and other targets/platforms have not been tested.
 
 ## Rustc linking smoke test
 
-A direct `rustc` build of a small `std` binary successfully linked and ran with each of GNU ld, LLD, mold, and Wild, using `-C linker=clang -C link-arg=-fuse-ld=<linker>`.
+A direct `rustc` build of a small `std` binary successfully linked and ran with GNU ld, LLD, mold, and Wild, using `-C linker=clang -C link-arg=-fuse-ld=<linker>`.
 
-The rustc UI linking suite was run with a linker shim selected through `-C linker`; the shim adds mold through Clang, without injecting a global `-C link-arg` that leaks into explicit alternate linkers:
+The rustc UI linking suite was rerun with the corrected linker shim selected through `-C linker`:
 
 ```sh
 ZAG_LD=/absolute/path/to/mold ./x.py test tests/ui/linking --stage 1 \
@@ -58,7 +66,7 @@ ZAG_LD=/absolute/path/to/mold ./x.py test tests/ui/linking --stage 1 \
   --force-rerun
 ```
 
-Result: **43 passed, 0 failed, 5 ignored**. This includes the previously excluded `msvc-callconv-export-prefixes` test; no expected output was blessed or edited. The wrapper avoids passing Clang's `-fuse-ld` option to test cases that explicitly select `rust-lld`. Only `x86_64-unknown-linux-gnu` is installed in this environment, so no actual non-host target or non-Linux link was run.
+Result: **43 passed, 0 failed, 5 ignored**. No expected output was blessed or edited. The shim deliberately overrides any `-fuse-ld` value supplied by a test because rustc appends its own `-fuse-ld=lld` after `-C linker`; therefore the suite's explicit linker selections are also routed through mold. No actual non-Linux target link was performed; only `x86_64-unknown-linux-gnu` is installed in this environment.
 
 ## Rustc integration findings (pinned `vendor/rust` revision)
 
@@ -79,7 +87,8 @@ Relevant sources at the vendored revision:
 
 ## Remaining work
 
-1. Benchmark controls improved (per-linker warmups and randomized round order), but the workload set and host/session count are still too small for a general performance claim.
-2. The Linux x86_64 feature smoke matrix passes for fat LTO, static/dynamic linking, version scripts, section GC, and ASan. Still test linker-plugin LTO, sanitizers beyond ASan, other ELF targets, and macOS when suitable toolchains are available.
-3. The compiletest injection issue is resolved for the linking UI suite using `ld-swap.sh`; the full suite passes without skipping the explicit Windows/MSVC case. Broader cross-target compatibility remains untested because no non-host targets/toolchains are installed here.
-4. Discuss distribution/default policy with the compiler team; changing the default likely needs an MCP. No rustc patch has been made.
+1. The compatibility probes currently cover Linux x86_64 only. Test other ELF targets and macOS when suitable toolchains are available; determine whether mold's Mach-O support is mature enough.
+2. Expand the benchmark workload set and run independent sessions/machines before making any general performance claim.
+3. Evaluate linker distribution and default-selection policy against rustc's self-contained `rust-lld`, including whether users must install mold or rustup should ship it.
+4. Discuss a default-linker proposal with the compiler team; this policy-level change likely needs an MCP. No rustc patch has been made.
+5. Broaden sanitizer coverage; only ASan and this basic TSan race probe have been tested. MSan is untested.

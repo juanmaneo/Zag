@@ -20,6 +20,7 @@ case $RUNS in
   0) echo "ZAG_BENCH_RUNS must be a positive integer" >&2; exit 2 ;;
 esac
 command -v shuf >/dev/null 2>&1 || { echo "shuf is required for randomized linker ordering" >&2; exit 2; }
+command -v strace >/dev/null 2>&1 || { echo "strace is required to verify linker identity" >&2; exit 2; }
 
 mkdir -p "$RESULTS" "$PROJECTS"
 
@@ -108,9 +109,20 @@ EOF
       mold) path="$EXP/mold/target/release/mold" ;;
       wild) path="$EXP/wild/target/release/wild" ;;
     esac
-    if ! (cd "$dir" && ZAG_LD="$path" python3 -c 'import os,sys; data=open(sys.argv[1], "rb").read().rstrip(b"\0"); args=[os.fsdecode(a) for a in data.split(b"\0")]; os.execv(sys.argv[2], [sys.argv[2], *args])' "$args_file" "$EXP/ld-swap.sh" >> "$BENCH/$name.$ld.log" 2>&1); then
+    exec_log="$BENCH/$name.$ld.exec"
+    if ! (cd "$dir" && ZAG_LD="$path" strace -f -qq -e trace=execve -s 300 -o "$exec_log" python3 -c 'import os,sys; data=open(sys.argv[1], "rb").read().rstrip(b"\0"); args=[os.fsdecode(a) for a in data.split(b"\0")]; os.execv(sys.argv[2], [sys.argv[2], *args])' "$args_file" "$EXP/ld-swap.sh" >> "$BENCH/$name.$ld.log" 2>&1); then
       echo "== $name/$ld: warm-up replay failed (see bench/$name.$ld.log)"
       echo "$name,$ld,0,0,$build_ms,0,WARMUP_FAIL" >> "$CSV"
+    fi
+    case $ld in
+      ld) want="execve(\"$(command -v ld)\"" ;;
+      lld) want='/rust-lld"' ;;
+      *) want="execve(\"$path\"" ;;
+    esac
+    if ! grep -Fq "$want" "$exec_log"; then
+      echo "== $name/$ld: linker identity check failed, expected $want in bench/$name.$ld.exec" >&2
+      echo "$name,$ld,0,0,$build_ms,0,LINKER_MISMATCH" >> "$CSV"
+      exit 1
     fi
     : > "$BENCH/$name.$ld.time"
   done

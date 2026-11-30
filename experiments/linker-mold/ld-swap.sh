@@ -10,6 +10,19 @@ for i,arg in enumerate(args):
  saved.append(arg)
 open(target,"wb").write(b"\0".join(a.encode() for a in saved)+b"\0")' "$ZAG_LINK_ARGS_FILE" "$ZAG_LINK_OBJECTS_DIR" "$@"
 fi
+# rustc appends its own -fuse-ld=lld after the -C linker argument, and clang
+# honours the last -fuse-ld. Drop every rustc-supplied -fuse-ld so ZAG_LD always
+# wins; this deliberately overrides explicit rust-lld selections in UI tests.
+n=$#
+while [ "$n" -gt 0 ]; do
+  arg=$1
+  shift
+  n=$((n - 1))
+  case $arg in
+    -fuse-ld=*) ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
 start=$(date +%s%N)
 clang -fuse-ld="${ZAG_LD:-ld}" "$@"
 status=$?

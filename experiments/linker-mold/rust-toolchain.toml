@@ -3,4 +3,4 @@
 # re-verify the driver builds (README.md section 4).
 [toolchain]
 channel = "nightly"
-components = ["rustc-dev", "llvm-tools"]
+components = ["rustc-dev", "llvm-tools", "rust-src"]

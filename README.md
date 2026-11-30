@@ -2,17 +2,9 @@
 
 A workflow tool for Rust compiler contributors. Zag is **not** a compiler fork. It prototypes ideas for rustc out-of-tree, then prepares upstream PRs against `rust-lang/rust`.
 
-The name is a pun on Zig, whose features inspire the first experiments.
-
-This file doubles as the project handover: it is written so a contributor (or Zed's agent) can start without the original chat.
+The name is a pun on Zig, whose features inspire the first experiments. This README is the project handover for contributors and agents.
 
 ## 1. What Zag is
-
-See the summary above; details below.
-
-A workflow tool for Rust compiler contributors. It is **not** a compiler fork. It prototypes ideas for rustc out-of-tree, then prepares upstream PRs against `rust-lang/rust`.
-
-The name is a pun on Zig, whose features inspire the first experiments.
 
 ## 2. First experiments (priority order)
 
