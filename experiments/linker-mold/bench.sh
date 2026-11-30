@@ -1,9 +1,9 @@
 #!/bin/sh
 # Benchmark final-link time for real Rust projects with GNU ld, lld, mold,
 # and Wild. A single Cargo rebuild captures rustc's linker arguments; repeated
-# samples replay them against the exact same codegen objects.
+# samples replay those same codegen inputs with a randomized linker order.
 #
-# Usage: sh experiments/linker-mold/bench.sh [project ...]
+# Usage: ZAG_BENCH_RUNS=8 sh experiments/linker-mold/bench.sh [project ...]
 # Project checkouts and logs live in the gitignored bench/ directory.
 set -u
 
@@ -12,19 +12,27 @@ EXP="$ROOT/experiments/linker-mold"
 BENCH="$EXP/bench"
 PROJECTS="$BENCH/projects"
 RESULTS="$EXP/results"
-RUNS=5
+RUNS=${ZAG_BENCH_RUNS:-8}
 LINKERS="ld lld mold wild"
+
+case $RUNS in
+  ''|*[!0-9]*) echo "ZAG_BENCH_RUNS must be a positive integer" >&2; exit 2 ;;
+  0) echo "ZAG_BENCH_RUNS must be a positive integer" >&2; exit 2 ;;
+esac
+command -v shuf >/dev/null 2>&1 || { echo "shuf is required for randomized linker ordering" >&2; exit 2; }
 
 mkdir -p "$RESULTS" "$PROJECTS"
 
 {
   echo "date:  $(date -Is)"
   echo "rustc: $(rustc --version)"
-  echo "clang: $(clang --version | head -1)"
-  echo "mold:  $(git -C "$EXP/mold" rev-parse --short HEAD)"
-  echo "wild:  $(git -C "$EXP/wild" rev-parse --short HEAD)"
-  echo "cpus:  $(nproc)"
-  echo "samples: $RUNS linker-only replays per project/linker from identical rustc object inputs"
+  echo "clang: $(clang --version | sed -n '1p')"
+  echo "GNU ld: $(ld --version | sed -n '1p')"
+  echo "LLD: $(ld.lld --version | sed -n '1p')"
+  echo "mold: $("$EXP/mold/target/release/mold" --version)"
+  echo "Wild: $("$EXP/wild/target/release/wild" --version)"
+  echo "cpus: $(nproc)"
+  echo "rounds: $RUNS randomized rounds per project; each linker warmed once first"
 } > "$RESULTS/env.txt"
 
 CSV="$RESULTS/results.csv"
@@ -92,26 +100,41 @@ EOF
     continue
   fi
 
+  # Give every linker one unmeasured replay before collecting samples.
   for ld in $LINKERS; do
     case $ld in
-      ld)   path=ld ;;
-      lld)  path=lld ;;
+      ld) path=ld ;;
+      lld) path=lld ;;
       mold) path="$EXP/mold/target/release/mold" ;;
       wild) path="$EXP/wild/target/release/wild" ;;
     esac
-    timing_file="$BENCH/$name.$ld.time"
-    : > "$timing_file"
-    status=OK
+    if ! (cd "$dir" && ZAG_LD="$path" python3 -c 'import os,sys; data=open(sys.argv[1], "rb").read().rstrip(b"\0"); args=[os.fsdecode(a) for a in data.split(b"\0")]; os.execv(sys.argv[2], [sys.argv[2], *args])' "$args_file" "$EXP/ld-swap.sh" >> "$BENCH/$name.$ld.log" 2>&1); then
+      echo "== $name/$ld: warm-up replay failed (see bench/$name.$ld.log)"
+      echo "$name,$ld,0,0,$build_ms,0,WARMUP_FAIL" >> "$CSV"
+    fi
+    : > "$BENCH/$name.$ld.time"
+  done
 
-    for i in $(seq 1 "$RUNS"); do
+  for i in $(seq 1 "$RUNS"); do
+    order=$(printf '%s\n' $LINKERS | shuf)
+    echo "== $name: round $i/$RUNS order: $(printf '%s ' $order)"
+    for ld in $order; do
+      case $ld in
+        ld) path=ld ;;
+        lld) path=lld ;;
+        mold) path="$EXP/mold/target/release/mold" ;;
+        wild) path="$EXP/wild/target/release/wild" ;;
+      esac
+      timing_file="$BENCH/$name.$ld.time"
       if ! (cd "$dir" && ZAG_LD="$path" ZAG_LINK_TIME_FILE="$timing_file" python3 -c 'import os,sys; data=open(sys.argv[1], "rb").read().rstrip(b"\0"); args=[os.fsdecode(a) for a in data.split(b"\0")]; os.execv(sys.argv[2], [sys.argv[2], *args])' "$args_file" "$EXP/ld-swap.sh" >> "$BENCH/$name.$ld.log" 2>&1); then
-        status=FAIL
-        echo "== $name/$ld: replay failed on sample $i (see bench/$name.$ld.log)"
-        break
+        echo "== $name/$ld: replay failed on round $i (see bench/$name.$ld.log)"
+        echo "$name,$ld,$i,0,$build_ms,0,FAIL" >> "$CSV"
+        continue
       fi
-      elapsed=$(sed -n "${i}p" "$timing_file" | cut -d, -f1)
-      result=$(sed -n "${i}p" "$timing_file" | cut -d, -f2)
+      elapsed=$(sed -n '$p' "$timing_file" | cut -d, -f1)
+      result=$(sed -n '$p' "$timing_file" | cut -d, -f2)
       bytes=0
+      status=OK
       if [ -f "$dir/target/release/$bin" ]; then
         bytes=$(stat -c%s "$dir/target/release/$bin")
       else
@@ -120,7 +143,6 @@ EOF
       [ "$result" = 0 ] || status=FAIL
       echo "$name,$ld,$i,$elapsed,$build_ms,$bytes,$status" >> "$CSV"
     done
-    echo "== $name/$ld: captured-build=${build_ms}ms status=$status"
   done
 done
 

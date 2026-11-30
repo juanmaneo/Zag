@@ -8,42 +8,57 @@
 - Host: Linux x86_64, 16 CPUs; Rust 1.102.0-nightly, Clang 23.1.5.
 - Linkers: GNU ld 2.47, system LLD, mold 3.0.0 (`331ac66`), Wild (`fd95681`).
 - Projects: `fd`, `ripgrep`, `bat`, and `tokei`; shallow checkouts under ignored `bench/projects/`.
-- For each project, Cargo builds once to warm dependencies, then rebuilds the leaf crate once while the shim captures rustc's linker arguments and preserves the file inputs. The harness replays that same command/input set five times per linker.
+- For each project, Cargo builds once to warm dependencies, then rebuilds the leaf crate once while the shim captures rustc's linker arguments and preserves the file inputs. Each linker gets one unmeasured replay, followed by eight measured replays per project in a newly randomized linker order each round.
 - `linker_ms` measures the Clang-driver-plus-linker process. `build_ms` is the separate Cargo leaf rebuild used to generate the object inputs; it is not included in linker timings.
-- The harness runs linkers in a fixed order and does not isolate CPU or filesystem caches. All samples are one host/session, not independent cold runs.
+- Randomized order and per-linker warmups reduce fixed-order and first-use bias. CPU frequency, other host load, and filesystem caches are not controlled; these are repeated samples from one host/session, not independent cold runs.
 
-Raw data: [`results/results.csv`](results/results.csv). Environment and revisions: [`results/env.txt`](results/env.txt).
+Raw data: [`results/results.csv`](results/results.csv). Feature compatibility data: [`results/feature-smoke.csv`](results/feature-smoke.csv). Environment and revisions: [`results/env.txt`](results/env.txt).
 
 | Project | GNU ld median (range) | LLD median (range) | mold median (range) | Wild median (range) | Binary bytes |
 |---|---:|---:|---:|---:|---:|
-| fd | 64 ms (61–65) | 62 ms (61–66) | 62 ms (61–67) | 62 ms (60–64) | 4,132,336 |
-| ripgrep | 84 ms (82–86) | 84 ms (83–88) | 83 ms (82–91) | 85 ms (81–86) | 31,267,456 |
-| bat | 58 ms (56–59) | 59 ms (53–60) | 58 ms (57–59) | 57 ms (56–60) | 7,838,360 |
-| tokei | 63 ms (63–64) | 63 ms (62–66) | 62 ms (62–66) | 62 ms (61–67) | 5,412,272 |
+| fd | 79 ms (75–84) | 81.5 ms (77–85) | 79 ms (76–94) | 80.5 ms (74–83) | 4,132,336 |
+| ripgrep | 107 ms (102–117) | 105.5 ms (101–112) | 106.5 ms (103–109) | 109.5 ms (102–115) | 31,267,456 |
+| bat | 73.5 ms (69–82) | 72.5 ms (69–77) | 71.5 ms (69–90) | 73.5 ms (72–84) | 7,838,360 |
+| tokei | 83 ms (79–97) | 80.5 ms (79–91) | 78 ms (77–92) | 84 ms (78–87) | 5,412,272 |
 
-All 80 linker replays succeeded. Executable size was identical across linkers within each project.
+All 128 measured linker replays succeeded. Executable size was identical across linkers within each project.
 
 ## Interpretation and caveats
 
-The link times are tightly grouped and differences are around the measurement noise floor. This small sample does **not** show a meaningful mold advantage over LLD or system GNU ld; do not cite it as a general performance claim or compare it to maintainer-run benchmarks. It only establishes that these projects link successfully on this Linux host with the tested revisions and arguments.
+The link times remain close and ranges overlap substantially. Mold is not consistently faster than LLD or system GNU ld: medians differ by only a few milliseconds, while several within-linker ranges are wider. This small sample does **not** establish a meaningful performance advantage; do not cite it as a general performance claim or compare it to maintainer-run benchmarks. It establishes that the four real projects link successfully on this Linux host with the tested revisions and arguments.
 
-The benchmark does not cover rustc's complete linker-argument surface, other architectures/distributions, LTO, sanitizer builds, static linking, or macOS. Linker replay reuses identical saved object/library inputs and is more focused than timing a Cargo build, but the fixed linker order and shared host caches limit conclusions. A publishable performance claim needs a controlled, larger workload set and independently repeated runs.
+The benchmark still does not cover a broad workload set, other architectures/distributions, or independent cold runs. Linker replay reuses identical saved object/library inputs and is more focused than timing a Cargo build. The randomized order is an improvement over the original fixed order, but host load and cache state remain uncontrolled. A publishable performance claim needs a larger, preselected workload set and repetitions across independent machines/sessions.
 
-The initial one-sample CSV and the earlier interrupted full-Cargo timings were replaced; current `results.csv` contains 80 linker-only samples.
+The initial one-sample CSV and the earlier interrupted full-Cargo timings were replaced; current `results.csv` contains 128 linker-only samples (four projects × four linkers × eight rounds).
+
+## Linker-feature smoke matrix
+
+`feature-smoke.sh` compiled and ran a small Rust program with GNU ld, LLD, mold, and Wild. All 24 linker/feature combinations passed. The matrix is intentionally a compatibility smoke test, not a performance measurement:
+
+| Feature | Check |
+|---|---|
+| Dynamic | ELF interpreter present; program runs |
+| Fat LTO | `-C lto=fat -C codegen-units=1`; program runs |
+| Static | `+crt-static`; no `PT_INTERP`; program runs |
+| Section GC | explicit `--gc-sections`; program runs |
+| Version script | export allowlist exposes `zag_exported`, hides `zag_hidden` |
+| AddressSanitizer | deliberately triggered heap OOB is reported by ASan |
+
+Raw outcomes are in [`results/feature-smoke.csv`](results/feature-smoke.csv); per-case compiler and runtime logs remain under the ignored `bench/feature-smoke/` directory. LTO here is rustc's regular fat-LTO path; this does not test linker-plugin LTO.
 
 ## Rustc linking smoke test
 
 A direct `rustc` build of a small `std` binary successfully linked and ran with each of GNU ld, LLD, mold, and Wild, using `-C linker=clang -C link-arg=-fuse-ld=<linker>`.
 
-The rustc UI linking suite was run with mold injected into compiletest's rustc arguments:
+The rustc UI linking suite was run with a linker shim selected through `-C linker`; the shim adds mold through Clang, without injecting a global `-C link-arg` that leaks into explicit alternate linkers:
 
 ```sh
-./x.py test tests/ui/linking --stage 1 \
-  --compiletest-rustc-args "-C linker=clang -C link-arg=-fuse-ld=/absolute/path/to/mold" \
-  --test-args "--skip msvc-callconv-export-prefixes" --force-rerun
+ZAG_LD=/absolute/path/to/mold ./x.py test tests/ui/linking --stage 1 \
+  --compiletest-rustc-args "-C linker=/absolute/path/to/experiments/linker-mold/ld-swap.sh" \
+  --force-rerun
 ```
 
-Result: **39 passed, 0 failed, 5 ignored**. The first full attempt had four expected-stderr mismatches, all revisions of `msvc-callconv-export-prefixes.rs`: that cross-target test explicitly uses `rust-lld`, while the blanket injected Clang `-fuse-ld` argument caused rust-lld to warn about an unknown option. The rerun excluded that Windows/MSVC-specific test; no expectations were blessed or edited. The test suite's other ignored cases remain ignored by their own directives.
+Result: **43 passed, 0 failed, 5 ignored**. This includes the previously excluded `msvc-callconv-export-prefixes` test; no expected output was blessed or edited. The wrapper avoids passing Clang's `-fuse-ld` option to test cases that explicitly select `rust-lld`. Only `x86_64-unknown-linux-gnu` is installed in this environment, so no actual non-host target or non-Linux link was run.
 
 ## Rustc integration findings (pinned `vendor/rust` revision)
 
@@ -64,7 +79,7 @@ Relevant sources at the vendored revision:
 
 ## Remaining work
 
-1. Expand and control the benchmark before making a performance claim; current measurements show no clear winner.
-2. Exercise wider linker behavior (LTO, static/dynamic, version scripts, `--gc-sections`, sanitizers) and other supported environments.
-3. Resolve the test harness's blanket linker-argument injection for cross-target tests before claiming the entire UI suite is mold-compatible; the single excluded MSVC test is unrelated to Linux mold support.
+1. Benchmark controls improved (per-linker warmups and randomized round order), but the workload set and host/session count are still too small for a general performance claim.
+2. The Linux x86_64 feature smoke matrix passes for fat LTO, static/dynamic linking, version scripts, section GC, and ASan. Still test linker-plugin LTO, sanitizers beyond ASan, other ELF targets, and macOS when suitable toolchains are available.
+3. The compiletest injection issue is resolved for the linking UI suite using `ld-swap.sh`; the full suite passes without skipping the explicit Windows/MSVC case. Broader cross-target compatibility remains untested because no non-host targets/toolchains are installed here.
 4. Discuss distribution/default policy with the compiler team; changing the default likely needs an MCP. No rustc patch has been made.
