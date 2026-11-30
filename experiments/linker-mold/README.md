@@ -5,14 +5,16 @@ Linux linker for rustc without regressions. See `README.md` section 8.
 
 ## Status
 
-- [ ] Build mold from source (`cargo build --release` in a mold checkout)
-- [ ] Manual baseline with `.cargo/config.toml` (`-fuse-ld=mold`)
-- [ ] Benchmark harness: LLD vs mold vs Wild on 3-5 real Rust projects
-- [ ] Run rustc UI tests that involve linking, with mold as linker
-- [ ] Read `rust-lld` default + `-Zlinker-features` code in `compiler/rustc_codegen_ssa`
-- [ ] Write up results; decide whether an MCP is needed
+- [x] Build mold from source (`cargo build --release` in a mold checkout); mold 3.0.0 builds
+- [x] Manual Clang `-fuse-ld=<path>` smoke test for GNU ld, LLD, mold, and Wild
+- [x] Benchmark harness on four real Rust projects; five linker-only replays per project/linker in `RESULTS.md`
+- [x] Direct `rustc` std-binary smoke tests and stage1 linking UI suite with mold; one Windows/MSVC cross-target test excluded because global linker flags are not applicable (details in `RESULTS.md`)
+- [x] Read rustc's current `rust-lld` default and `-C linker-features` code; findings in `RESULTS.md`
+- [x] Write initial results: current samples show no meaningful linker winner; no default-change recommendation yet
+- [ ] Improve benchmark controls/workload diversity before making performance claims
+- [ ] Resolve cross-target linker-flag injection and test additional linker features/targets
+- [ ] Discuss distribution/default policy with the compiler team; determine whether an MCP is needed
 
 ## Notes
 
-Record findings in `NOTES.md` as you go. Patches against `vendor/rust` land as
-format-patch series in `patches/linker-mold/`.
+Record findings in [`RESULTS.md`](RESULTS.md). The harness and raw measurements are `bench.sh`, `ld-swap.sh`, and `results/`. The ignored `bench/` directory contains local project checkouts and logs. Patches against `vendor/rust` land as format-patch series in `patches/linker-mold/`.

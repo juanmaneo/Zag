@@ -13,6 +13,9 @@ exclude = [
     "experiments/linker-mold/bench/projects/ripgrep",
     "experiments/linker-mold/bench/projects/bat",
     "experiments/linker-mold/bench/projects/tokei",
+    # rustc's x.py builds this package as a separate workspace; exclude it
+    # from Zag so Cargo doesn't discover Zag's outer workspace first.
+    "vendor/rust/src/bootstrap",
 ]
 
 [workspace.package]
