@@ -1,6 +1,15 @@
-//! Thin binary wrapper; all logic lives in the library so it can be tested.
-//! Excluded from coverage via `cargo xtask coverage`.
+//! Thin command-line wrapper; all driver logic lives in the library.
+
+use std::path::PathBuf;
+use std::process::exit;
 
 fn main() {
-    println!("{}", zag_driver::banner());
+    let inputs: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    match zag_driver::drive(&inputs) {
+        Ok(result) => println!("linked {}", result.executable.display()),
+        Err(err) => {
+            eprintln!("zag-driver: {err}");
+            exit(1);
+        }
+    }
 }

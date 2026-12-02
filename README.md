@@ -2,9 +2,13 @@
 
 A workflow tool for Rust compiler contributors. Zag is **not** a compiler fork. It prototypes ideas for rustc out-of-tree, then prepares upstream PRs against `rust-lang/rust`.
 
-The name is a pun on Zig, whose features inspire the first experiments. This README is the project handover for contributors and agents.
+The name is a pun on Zig, whose features inspire the first experiments.
 
 ## 1. What Zag is
+
+Zag is a workflow tool and experiment workspace for Rust compiler contributors.
+It prototypes ideas out of tree, then prepares focused patch series for upstream
+`rust-lang/rust`; it is not a compiler fork.
 
 ## 2. First experiments (priority order)
 
@@ -13,6 +17,16 @@ The name is a pun on Zig, whose features inspire the first experiments. This REA
 3. **Cross-compilation as a first-class feature**: bundled linker plus sysroot per target, zero configuration.
 4. **Rust-native codegen** (later): look at `rustc_codegen_cranelift` as the answer to "LLVM is C++".
 5. **Relibc as libc** (from RedoxOS): prototype using Relibc as the default libc. Much bigger lift than the linker swap; see facts below.
+
+Current implementation and investigation status:
+
+| Experiment | Status |
+|---|---|
+| [mold linker](experiments/linker-mold/README.md) | Linux x86_64 compatibility, benchmark, and linker-feature probes are recorded; policy and broader platform coverage remain open. |
+| [C passthrough](experiments/c-passthrough/README.md) | Initial `.c` / `.rs` driver prototype and host mixed-link smoke test are implemented; Cargo integration is not. |
+| [Cross-compilation](experiments/cross-compilation/README.md) | Zig AArch64 Linux musl C probe verified; Rust cross-linking remains unverified. |
+| [Rust-native codegen](experiments/rust-native-codegen/README.md) | Cranelift evaluation plan only; no build or benchmark has been run. |
+| [Relibc](experiments/libc-relibc/README.md) | Investigation scaffold only; no checkout, build, or compatibility test has been run. |
 
 ## 3. Facts to rely on (verified Nov 2026)
 
@@ -86,19 +100,21 @@ incremental = true
 
 Build stage 1 with `./x.py build library` (or `./x build` on newer checkouts). Expect a long first build.
 
-## 7. `zag` CLI, planned commands
+## 7. `zag` CLI commands
 
 | Command | Purpose |
 |---|---|
 | `zag sync` | Update the submodule to upstream and rebase experiment branches |
 | `zag new <idea>` | Create an experiment dir, driver skeleton and submodule branch |
 | `zag build` | Run bootstrap with the tuned config |
-| `zag test <idea>` | Run relevant UI tests, then `tidy` and `rustfmt` |
+| `zag test <rustc-test-path>` | Run the selected rustc test path, then `tidy` and `fmt --check` |
 | `zag pr` | Bless tests, squash, generate PR description (and MCP text if needed) |
 
-Implement `sync`, `new`, `build` first. Shell out to git and `x.py`; do not reimplement them.
+`sync`, `new`, `build`, and `test` are implemented. `pr` remains planned. These commands shell out to git and rustc's `x` / `x.py`; they do not reimplement those tools. For example, `zag test tests/ui/linking` validates the path is contained in `vendor/rust`, then runs that test path, `x.py test tidy`, and `x.py fmt --check`.
 
-## 8. First task: `experiments/linker-mold`
+## 8. Experiment plans
+
+### First task: `experiments/linker-mold`
 
 Goal: show whether mold can be the default Linux linker without regressions.
 
@@ -114,7 +130,26 @@ Goal: show whether mold can be the default Linux linker without regressions.
 5. Read the existing `rust-lld` default and `-Zlinker-features` flag in `compiler/rustc_codegen_ssa` before touching rustc.
 6. Write up results. Decide whether an MCP is needed.
 
-## 8b. Later task: `experiments/libc-relibc`
+### C passthrough: `experiments/c-passthrough`
+
+The existing driver accepts `.c` and `.rs` source paths, compiles them to
+objects, and links through Clang. Its limits and next steps are in the
+[experiment notes](experiments/c-passthrough/README.md); this is not yet Cargo
+integration or a complete `zig cc` replacement.
+
+### Cross-compilation: `experiments/cross-compilation`
+
+A Zig C cross-link probe produced an AArch64 Linux musl ELF, but Rust cross-
+compilation has not yet been verified. See the
+[probe record and plan](experiments/cross-compilation/README.md).
+
+### Rust-native codegen: `experiments/rust-native-codegen`
+
+The Cranelift evaluation is not started; the
+[experiment notes](experiments/rust-native-codegen/README.md) define the test
+matrix and prerequisites without claiming results.
+
+### Later task: `experiments/libc-relibc`
 
 Goal: link a Rust std binary against Relibc on Linux and catalogue the gaps.
 
@@ -148,7 +183,7 @@ Goal: link a Rust std binary against Relibc on Linux and catalogue the gaps.
 - Open the repo root. rust-analyzer needs rustc sources: `rustup component add rustc-dev llvm-tools` on the pinned nightly.
 - Add a `rust-toolchain.toml` per experiment to pin the nightly.
 - For `vendor/rust`, use its own `rust-analyzer` setup (`./x.py setup` offers an editor config).
-- Use Zed's tasks (`.zed/tasks.json`) to wrap `zag build` and `zag test`.
+- `.zed/tasks.json` provides **zag build** and **zag test: rustc linking UI** tasks. They invoke the workspace CLI with `cargo run -p zag-cli -- ...`; the test task runs `tests/ui/linking`, then rustc tidy and formatting checks. Select them from Zed's task picker.
 
 ## 12. Coverage and CI (xtask)
 

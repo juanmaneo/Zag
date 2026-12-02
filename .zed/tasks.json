@@ -1,0 +1,21 @@
+[
+  {
+    "label": "zag build",
+    "command": "cargo",
+    "args": ["run", "-p", "zag-cli", "--", "build"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "zag test: rustc linking UI",
+    "command": "cargo",
+    "args": [
+      "run",
+      "-p",
+      "zag-cli",
+      "--",
+      "test",
+      "tests/ui/linking"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

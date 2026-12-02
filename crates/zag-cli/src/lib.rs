@@ -18,9 +18,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         Some("sync") => sync(ctx),
         Some("new") => new(ctx, args.get(1).ok_or("usage: zag new <idea>")?),
         Some("build") => build(ctx),
-        Some("test") => {
-            Err("zag test: not implemented yet (planned: UI tests + tidy + rustfmt)".into())
-        }
+        Some("test") => test(ctx, args.get(1).ok_or("usage: zag test <rustc-test-path>")?),
         Some("pr") => {
             Err("zag pr: not implemented yet (planned: bless, squash, PR description)".into())
         }
@@ -42,7 +40,7 @@ pub fn print_usage() {
          sync   update vendor/rust to upstream and rebase experiment branches\n  \
          new    create an experiment dir, driver skeleton and submodule branch\n  \
          build  run bootstrap with the tuned config (./x build library)\n  \
-         test   run relevant UI tests, tidy and rustfmt (not yet implemented)\n  \
+         test   run an x.py test path, tidy, and fmt --check\n  \
          pr     bless tests, squash, generate PR description (not yet implemented)"
     );
 }
@@ -175,24 +173,77 @@ fn toolchain_template() -> String {
 /// `zag build`: run bootstrap with the tuned config.
 fn build(ctx: &Ctx) -> Result<(), String> {
     let rust_dir = ctx.root.join("vendor/rust");
+    println!("==> running x.py build library in vendor/rust (long first build)");
+    if let Err(error) = run_xpy(&rust_dir, &["build", "library"]) {
+        return if error.starts_with("failed to run") {
+            Err(error)
+        } else {
+            Err("bootstrap failed".into())
+        };
+    }
+    println!("bootstrap finished");
+    Ok(())
+}
+
+/// `zag test <rustc-test-path>`: run a focused test path and rustc's checks.
+fn test(ctx: &Ctx, suite: &str) -> Result<(), String> {
+    let rust_dir = ctx.root.join("vendor/rust");
+    validate_test_path(&rust_dir, suite)?;
+    println!("==> running rustc tests for {suite}");
+    run_xpy(&rust_dir, &["test", suite])?;
+    println!("==> running rustc tidy");
+    run_xpy(&rust_dir, &["test", "tidy"])?;
+    println!("==> checking rustc formatting");
+    run_xpy(&rust_dir, &["fmt", "--check"])?;
+    Ok(())
+}
+
+fn validate_test_path(rust_dir: &Path, suite: &str) -> Result<(), String> {
+    let relative = Path::new(suite);
+    if suite.is_empty()
+        || suite.contains('\\')
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        || relative
+            .components()
+            .next()
+            .and_then(|component| component.as_os_str().to_str())
+            .is_some_and(|component| component.starts_with('-'))
+    {
+        return Err("rustc test path must be a safe relative path under vendor/rust".into());
+    }
+
+    let root = rust_dir
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", rust_dir.display()))?;
+    let path = rust_dir
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| format!("rustc test path does not exist: {suite}: {e}"))?;
+    if !path.starts_with(&root) {
+        return Err("rustc test path must stay under vendor/rust".into());
+    }
+    Ok(())
+}
+
+fn run_xpy(rust_dir: &Path, args: &[&str]) -> Result<(), String> {
     // Newer checkouts have `./x`; fall back to `./x.py`.
     let x = if rust_dir.join("x").exists() {
         "./x"
     } else {
         "./x.py"
     };
-    println!("==> running {x} build library in vendor/rust (long first build)");
     let status = Command::new(x)
-        .arg("build")
-        .arg("library")
-        .current_dir(&rust_dir)
+        .args(args)
+        .current_dir(rust_dir)
         .status()
         .map_err(|e| format!("failed to run {x}: {e}"))?;
     if status.success() {
-        println!("bootstrap finished");
         Ok(())
     } else {
-        Err("bootstrap failed".into())
+        Err(format!("{x} {args:?} failed"))
     }
 }
 
@@ -337,12 +388,128 @@ mod tests {
                 .unwrap_err()
                 .contains("unknown command")
         );
-        assert!(run(&ctx, &["test".to_string()]).is_err());
+        assert!(
+            run(&ctx, &["test".to_string()])
+                .unwrap_err()
+                .contains("usage: zag test")
+        );
         assert!(run(&ctx, &["pr".to_string()]).is_err());
         assert!(
             run(&ctx, &["new".to_string()])
                 .unwrap_err()
                 .contains("usage: zag new")
+        );
+    }
+
+    #[test]
+    fn test_runs_suite_tidy_and_format_checks() {
+        let (parent, _child) = temp_repo("test-success");
+        let rust_dir = parent.path().join("vendor/rust");
+        fs::create_dir_all(rust_dir.join("tests/ui/linking")).unwrap();
+        let log = parent.path().join("x-log");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+exit 0
+"#,
+            log.display()
+        );
+        write_executable(&rust_dir.join("x"), &script);
+
+        run(
+            &ctx_of(&parent),
+            &["test".to_string(), "tests/ui/linking".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(log).unwrap(),
+            "test tests/ui/linking\ntest tidy\nfmt --check\n"
+        );
+    }
+
+    #[test]
+    fn test_failures_stop_pipeline_and_spawn_errors_are_reported() {
+        let (parent, _child) = temp_repo("test-errors");
+        let rust_dir = parent.path().join("vendor/rust");
+        fs::create_dir_all(rust_dir.join("tests/ui/linking")).unwrap();
+        let ctx = ctx_of(&parent);
+        let x = rust_dir.join("x");
+
+        let err = run(&ctx, &["test".to_string(), "tests/ui/linking".to_string()]).unwrap_err();
+        assert!(err.contains("failed to run ./x.py"));
+
+        write_executable(
+            &x,
+            r#"#!/bin/sh
+exit 1
+"#,
+        );
+        let err = run(&ctx, &["test".to_string(), "tests/ui/linking".to_string()]).unwrap_err();
+        assert!(err.contains("tests/ui/linking") && err.contains("failed"));
+
+        write_executable(
+            &x,
+            r#"#!/bin/sh
+if [ "$1" = test ] && [ "$2" = tidy ]; then exit 1; fi
+exit 0
+"#,
+        );
+        let err = run(&ctx, &["test".to_string(), "tests/ui/linking".to_string()]).unwrap_err();
+        assert!(err.contains("tidy") && err.contains("failed"));
+
+        write_executable(
+            &x,
+            r#"#!/bin/sh
+if [ "$1" = fmt ]; then exit 1; fi
+exit 0
+"#,
+        );
+        let err = run(&ctx, &["test".to_string(), "tests/ui/linking".to_string()]).unwrap_err();
+        assert!(err.contains("fmt") && err.contains("failed"));
+    }
+
+    #[test]
+    fn test_validates_paths_and_xpy_fallback() {
+        use std::os::unix::fs::symlink;
+
+        let (parent, _child) = temp_repo("test-paths");
+        let rust_dir = parent.path().join("vendor/rust");
+        let suite = rust_dir.join("tests/ui/linking");
+        fs::create_dir_all(&suite).unwrap();
+        for bad in ["", "../outside", "/tmp", "-v", r"tests\ui"] {
+            assert!(
+                validate_test_path(&rust_dir, bad).is_err(),
+                "accepted unsafe path {bad:?}"
+            );
+        }
+        assert!(validate_test_path(&rust_dir, "tests/missing").is_err());
+        let outside = parent.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, rust_dir.join("tests/escape")).unwrap();
+        assert!(validate_test_path(&rust_dir, "tests/escape").is_err());
+        assert!(test(&ctx_of(&parent), "tests/escape").is_err());
+
+        let missing_root = parent.path().join("missing-rust");
+        assert!(validate_test_path(&missing_root, "tests/ui").is_err());
+
+        let log = parent.path().join("xpy-log");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+exit 0
+"#,
+            log.display()
+        );
+        write_executable(&rust_dir.join("x.py"), &script);
+        fs::create_dir_all(rust_dir.join("tests/ui")).unwrap();
+        run(
+            &ctx_of(&parent),
+            &["test".to_string(), "tests/ui".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(log).unwrap(),
+            "test tests/ui\ntest tidy\nfmt --check\n"
         );
     }
 
