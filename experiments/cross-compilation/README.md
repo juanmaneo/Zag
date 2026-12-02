@@ -9,39 +9,72 @@ this is not a claim that rustc itself needs to be replaced.
 
 ## Status
 
-- [x] Verify a native-host Zig cross-link probe for AArch64 Linux musl
-- [ ] Cross-compile and run a Rust `no_std` or C-linked probe
-- [ ] Cross-compile a Rust `std` program with an available target standard library
+- [x] Verify a Zig C cross-link probe for AArch64 Linux musl
+- [x] Cross-compile a Rust `std` program and run it under QEMU
 - [ ] Compare Zig's sysroot/linker behavior with `cargo-zigbuild`
-- [ ] Record reproducible setup, target coverage, and failure modes
+- [x] Record reproducible setup, target coverage, and observed failure mode
 - [ ] Determine whether rustc needs target metadata changes or Cargo/toolchain packaging only
 
-## Verified probe
+## Verified probes
 
-On the development host, Zig 0.17.1 successfully compiled a C probe with
-`zig cc -target aarch64-linux-musl`; `file` and `readelf` confirmed an AArch64
-ELF executable. This verifies Zig's C cross-link path only. It does **not**
-verify Rust cross-compilation, Rust `std`, or a relocatable/bundled sysroot
-workflow.
+The following was verified on the development host:
 
-At the time of this check, only `x86_64-unknown-linux-gnu` was installed as a
-Rust target, and `cargo-zigbuild` was not installed. Rust cross-linking remains
-pending rather than being inferred from the C probe.
+- Zig `0.17.1` compiled `probe.c` for `aarch64-linux-musl`.
+- Rust `1.102.0-nightly (c82ce1563 2026-11-27)` compiled the Rust `std` probe
+  for `aarch64-unknown-linux-musl`, using Zig as its linker.
+- The Rust output was a statically linked AArch64 ELF and ran successfully
+  under `/usr/bin/qemu-aarch64`.
 
-## Reproduction and next probes
+This demonstrates one working cross-link path when the matching Rust target
+standard library, Zig, and QEMU are installed. It does **not** demonstrate a
+bundled or relocatable sysroot, Cargo workflow, broad target coverage, or
+`cargo-zigbuild` behavior. `cargo-zigbuild` has not been installed or tested.
+
+### Zig C probe
+
+From the repository root:
 
 ```sh
-zig cc -target aarch64-linux-musl probe.c -o probe-aarch64
-file probe-aarch64
-readelf -h probe-aarch64
+zig cc -target aarch64-linux-musl \
+  experiments/cross-compilation/probe.c -o /tmp/zag-c-cross-probe
+file /tmp/zag-c-cross-probe
+readelf -h /tmp/zag-c-cross-probe
 ```
 
-Next, install the relevant Rust target and try both a Rust `no_std` executable
-and a `std` executable using the same target linker. Record all required
-components (target libraries, linker, headers, libc, and sysroot), whether the
-output runs under emulation or on target hardware, and the exact Cargo/rustc
-configuration. Compare this with `cargo-zigbuild` before proposing a new rustc
-feature.
+### Rust `std` probe
+
+The installed Rust targets included `aarch64-unknown-linux-musl` and
+`x86_64-unknown-linux-gnu`. From the repository root:
+
+```sh
+rustc --target aarch64-unknown-linux-musl \
+  -C link-self-contained=no \
+  -C linker=experiments/cross-compilation/zig-aarch64-linux-musl-linker.sh \
+  experiments/cross-compilation/probe.rs \
+  -o /tmp/zag-rust-cross-probe
+file /tmp/zag-rust-cross-probe
+readelf -l /tmp/zag-rust-cross-probe
+/usr/bin/qemu-aarch64 /tmp/zag-rust-cross-probe
+```
+
+The program prints `zag cross-compilation probe`. The linker wrapper invokes
+`zig cc -target aarch64-linux-musl` with rustc's linker arguments.
+
+### Failure mode and workaround
+
+The first Rust link attempt without `-C link-self-contained=no` failed because
+Rust's self-contained musl startup objects and Zig's musl sysroot both supplied
+startup entry points (`_start` and `_start_c`). Disabling Rust's self-contained
+link inputs let Zig provide the target CRT and libc, and the resulting binary
+linked and ran under QEMU. This is a verified workaround for this setup, not a
+recommendation to disable self-contained linking for other targets.
+
+## Next probes
+
+Install and test `cargo-zigbuild` against the same target, and compare its
+configuration and sysroot behavior with the direct rustc invocation above.
+Then add coverage for additional targets and determine which components need to
+come from rustup, Zig, Cargo, or the host OS before proposing a rustc feature.
 
 ## Open questions
 
