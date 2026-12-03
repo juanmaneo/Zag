@@ -12,7 +12,8 @@ or the platform linker disappears from the rest of the toolchain.
 - [x] Inspect current `rustc_codegen_cranelift` support and build instructions
 - [x] Pin an upstream revision and its required nightly
 - [x] Build the backend and run its configured test suite without changing Zag's default backend
-- [ ] Compare compile time, runtime behavior, binary size, and feature coverage
+- [x] Compare compile time, runtime behavior, and binary size on the probe set below
+- [ ] Compare feature coverage (language features, targets) across backends
 - [ ] Measure unsupported language features, targets, and optimization gaps
 - [ ] Decide whether any rustc-side patch is warranted
 
@@ -66,10 +67,8 @@ revision and should not be needed for a standalone clone.
 
 ## Results still needed
 
-No comparative benchmark has been run. Before drawing performance conclusions,
-use the same Rust nightly, host, project revisions, and build settings for LLVM
-and Cranelift; report clean and incremental compile time, runtime behavior, and
-binary size separately. Expand target and feature coverage, documenting
+Compile time, runtime, and binary size are measured for three probes (see
+Results). Feature and target coverage are not measured. Expand them, documenting
 failures and workarounds rather than treating them as noise.
 
 ## Proposed test matrix
@@ -87,6 +86,115 @@ size. Start with:
 For each case, record whether it compiles, tests pass, runtime output is
 correct, and any backend-specific workaround is required. Avoid performance
 claims until the workload set and measurement process are documented.
+
+## Comparison: LLVM vs Cranelift
+
+All numbers come from `probes/bench.sh` on one host, one toolchain, one set of
+flags. Raw hyperfine JSON, `size.tsv`, `check.txt` and `env.txt` are written to
+`work/results/` (git-ignored). Regenerate with the sections listed in
+`probes/bench.sh`.
+
+### Methodology
+
+- Toolchain: `nightly-2026-11-30` (rustc `1.102.0-nightly (2be539647)`) for all
+  rows. The Cranelift rows use the upstream `a423469d` build from
+  `work/rustc_codegen_cranelift/dist` (Cranelift 0.138.0).
+- Configurations:
+  - `llvm`: stock `rustc` (LLVM codegen, LLVM-built sysroot).
+  - `clif`: `dist/bin/rustc-clif` (Cranelift codegen, Cranelift-built sysroot;
+    upstream default).
+  - `clif-llvmstd`: `rustc -Zcodegen-backend=librustc_codegen_cranelift.so`
+    (Cranelift codegen, LLVM-built sysroot). Isolates the codegen backend.
+- Flags, identical across rows: `-Cpanic=abort`, `-Cdebuginfo=0`,
+  `--edition 2024`. Single files use `-Copt-level=0` or `3`. Ripgrep uses cargo
+  `--offline -p ripgrep`, with `CARGO_PROFILE_{RELEASE,DEV}_DEBUG=0` and
+  `..._PANIC=abort` (the release profile in ripgrep sets `debug = 1`). Panic is
+  forced to abort because the default Cranelift build cannot unwind; the
+  `clif` wrapper also passes `-Cpanic=abort` to build scripts and proc-macros,
+  while the LLVM rows apply it via the profile. This can slightly skew ripgrep
+  build times, but not the runtime or binary size.
+- Opt levels: Cranelift maps `opt-level=0` to its no-optimization mode and every
+  other level to one `speed_and_size` mode. So only two levels are comparable.
+  `O3` here means LLVM `-O3` against Cranelift's single optimized mode, not
+  equal optimization effort.
+- Compile time: hyperfine, `--prepare` removes the output (single files) or the
+  per-config target dir (ripgrep clean builds). Single files: 10 runs, 2 warm-up.
+  Ripgrep: 5 runs, 1 warm-up. Incremental (dev): one warm build, then each run
+  edits one comment line in `crates/core/main.rs` of the snapshot and rebuilds.
+  The edit is restored afterwards.
+- Runtime: hyperfine. `generics_iter` at O0 (5 runs) and O3 (10 runs), with 1
+  warm-up. Ripgrep release (10 runs, 2 warm-up) runs `probes/rg-workload.sh`:
+  three `--sort path` counts over the pinned `library/` source tree (84 MB,
+  3785 files). Output md5s match across all rows (`check`).
+- Binary size: `stat` bytes and `size -B` sections.
+- Ripgrep source: `git archive` of `experiments/linker-mold/bench/projects/ripgrep`
+  at `3e85c6c1`, copied to `work/ripgrep` (not built in place, because that
+  checkout has local edits). `rg --version` reports Zag's HEAD hash because
+  ripgrep's `build.rs` reads the enclosing git repo; this is identical across rows.
+- Host: AMD Ryzen 7 5800U (16 threads), governor `performance`, 62 GiB RAM. Other
+  agents shared the machine: load average was about 4-5 before the ripgrep builds
+  and about 8.6 during them. Timings are noisy; see the spread columns.
+
+### Compile time (median seconds, n = runs)
+
+| Program | Mode | llvm | clif | clif-llvmstd |
+|---|---|---|---|---|
+| hello | O0 | 0.071 (10) | 0.070 (10) | 0.068 (10) |
+| hello | O3 | 0.074 (10) | 0.069 (10) | 0.068 (10) |
+| generics_iter | O0 | 0.129 (10) | 0.148 (10) | 0.153 (10) |
+| generics_iter | O3 | 0.311 (10) | 0.169 (10) | 0.167 (10) |
+| ripgrep | release, clean | 12.98 (5) | 8.06 (5) | 7.86 (5) |
+| ripgrep | dev, clean | 7.18 (5) | 6.90 (5) | 7.04 (5) |
+| ripgrep | dev, incremental (1-line edit) | 0.551 (5) | 0.516 (5) | 0.504 (5) |
+
+Ripgrep clean builds ran in the same window (load about 8.6 at the end); spread
+is in the JSON. Ripgrep release LLVM spread was 12.1-13.3 s.
+
+### Runtime (median seconds, n = runs)
+
+| Workload | llvm | clif | clif-llvmstd |
+|---|---|---|---|
+| generics_iter O0 | 9.07 (5) | 10.82 (5) | 11.97 (5, min 10.50, max 13.34) |
+| generics_iter O3 | 0.628 (10) | 6.76 (10) | 6.50 (10) |
+| ripgrep release, 3 searches, -j1 | 0.687 (10) | 3.96 (10) | 4.40 (10, min 2.20, max 5.67) |
+
+All three generics binaries print identical output at O0 and O3.
+
+### Binary size (bytes, unstripped)
+
+| Binary | llvm | clif | clif-llvmstd |
+|---|---|---|---|
+| hello, O0 | 4,531,624 | 5,833,208 | 4,532,344 |
+| hello, O3 | 4,530,800 | 5,832,976 | 4,532,128 |
+| generics_iter, O0 | 4,691,536 | 6,078,360 | 4,760,504 |
+| generics_iter, O3 | 4,589,576 | 6,038,192 | 4,716,912 |
+| ripgrep, release | 6,403,440 | 21,699,720 | 19,529,856 |
+| ripgrep, dev | 13,000,672 | 21,745,304 | 19,576,800 |
+
+Ripgrep release `.text`: 4.47 MB (llvm) vs 13.19 MB (clif). Not investigated
+why Cranelift's text is this large.
+
+### Interpretation (this probe set only)
+
+- Cranelift compiled ripgrep clean in about 60% of LLVM's release time and about
+  the same as LLVM dev time. Incremental dev builds were similar.
+- Cranelift's optimized output ran ripgrep's workload about 6x slower than LLVM
+  release, and generics_iter O3 about 10x slower. This is a rough measure of the
+  optimization gap, not a general claim.
+- Cranelift binaries are larger, mainly from `.text`.
+- The LLVM-built sysroot (`clif-llvmstd`) changes little, so the gap is in codegen.
+
+### Not measured
+
+- Feature and target coverage beyond these probes, and the upstream test suite
+  re-run (last run: commit 9901fa9).
+- `--sysroot none`, LTO (`release-lto` in ripgrep), `codegen-units` variants,
+  incremental release builds, stripped binary sizes, and other crates (tokei,
+  bat).
+- Other targets and hosts, and wall-clock time on an idle machine.
+- The `unsafe fn` and `impl<[A-Z]` searches are not separately verified beyond
+  the matching md5.
+- Cranelift optimization levels beyond the two modes described above.
 
 ## Constraints and next steps
 

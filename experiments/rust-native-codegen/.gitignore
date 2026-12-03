@@ -1,0 +1,3 @@
+# Local build trees, upstream checkouts and probe artifacts. Never commit these.
+work/
+probes/build/
