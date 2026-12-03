@@ -2,177 +2,158 @@
 
 ## Goal
 
-Determine whether Rust programs can link and run against Relibc from RedoxOS on
-Linux, then catalogue the ABI and API gaps. This is a long-term compatibility
-investigation, not an assumption that Relibc can immediately replace glibc or
-musl as rustc's Linux default.
+Determine whether Rust `std` can link and run against Relibc (Redox's Rust libc)
+on Linux, and catalogue the ABI/API gaps. Long-term investigation, not a claim
+that Relibc can replace glibc/musl.
 
-## Status (2026-12-02)
+## Status (2026-12-03)
 
-- [x] Pin Relibc revision and record its build prerequisites.
-- [x] Build the Linux runtime/sysroot for `x86_64-unknown-linux-gnu`.
-- [x] Compile and run Relibc's C `stdio/printf` test on the Linux host.
-- [x] Link and run a minimal Rust `no_std` probe against Relibc.
-- [x] Attempt to link a Rust `std` program; it fails at link time with missing
-  Linux ABI symbols and host-toolchain/glibc dependencies.
-- [x] Run the main Relibc Linux-host test set; two tests failed (details below).
-- [x] Record initial link and runtime gaps.
-- [ ] Install `expect` and complete the expect-driven portion of the host test
-  suite.
-- [ ] Investigate the two failing host tests and extend the ABI/runtime audit.
-- [ ] Coordinate findings with Redox maintainers before considering upstream
-  work.
+- [x] Relibc built for `x86_64-unknown-linux-gnu`; C `printf` test passes.
+- [x] `no_std` probe links and runs.
+- [x] Rust `std` rebuilt with `-Zbuild-std` for a custom target
+  (`targets/x86_64-unknown-linux-relibc.json`). **Links and runs only with a
+  measurement shim** (`shims/relibc_std_shim.c`); without it, the link fails.
+- [x] Host tests: three failures, all investigated (below).
+- [ ] `expect`-driven tests: **not run**, `expect` is not installed (`tclsh` is).
+  Needs `expect` on the host; not installed without approval.
+- [ ] Coordinate with Redox maintainers before any upstream work.
 
-**Current conclusion:** the build, a C test, and a deliberately small Rust
-`no_std` program work with Relibc's Linux runtime. A normal Rust `std` program
-built for `x86_64-unknown-linux-gnu` does not link against it. This is evidence
-for further investigation, not evidence that Relibc can replace the libc for
-existing Linux targets.
+## Pinned inputs
 
-## Pinned inputs and prerequisites
+- Relibc `fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a` (GitHub mirror), cloned into
+  the git-ignored `relibc-src/` (`.gitignore`: `relibc-src/`, `out/`). Relibc pins
+  `nightly-2026-05-24`.
+- Std build used the repo-root toolchain (`channel = "nightly"`, unpinned;
+  `1.102.0-nightly c82ce1563 2026-11-27` with `rust-src`). It differs from
+  Relibc's pin and worked anyway.
+- `cbindgen` 0.29.4 was installed with cargo into `out/tools` (local, not a
+  system install).
+- Build: `make all TARGET=x86_64-unknown-linux-gnu CC=x86_64-linux-gnu-gcc LD=ld AR=ar NM=nm OBJCOPY=objcopy`.
+  Tests: same overrides with `test` / `test-once TESTBIN=...`.
+- Harness workaround: `[workspace]` appended to the ignored
+  `relibc-src/tests/Cargo.toml` (the clone sits inside the Zag tree). Not an
+  upstream change.
+- Sysroot: `relibc-src/sysroot/x86_64-unknown-linux-gnu/` (`lib/crt0.o`,
+  `ld64.so.1`, `libc.so`, `libc.a`, `include/`). `libdl/libpthread/librt` are
+  empty stubs; no `libm.so`.
 
-- Relibc mirror revision: `fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a`.
-- Relibc toolchain: `nightly-2026-05-24` with `rust-src` (Rust
-  `1.98.0-nightly`, commit `23a3312d9`, dated 2026-05-23).
-- Target: `x86_64-unknown-linux-gnu`.
-- Submodules were initialized recursively at the revisions present in the
-  pinned Relibc checkout.
-- Build prerequisites used here: Cargo, `rust-src`, `cbindgen` 0.29.4, GNU
-  compiler/binutils, and `make`. Relibc's test runner also uses `expect`; it
-  was not installed in this environment.
+## Scripts and layout
 
-The Relibc README describes Linux support through the `sc` crate, says the
-project is mainly designed for Redox and under heavy development, and lists
-`i586`, `x86_64`, `aarch64`, and `riscv64gc` architectures. The repository
-contains its own loader and crt runtime in addition to the C library.
+- `scripts/relibc-cc.sh SRC.c OUT [flags]`: compile a C file against the sysroot.
+- `scripts/relibc-linker.sh`: cargo linker (gcc, `-nostartfiles`, Relibc `crt0.o`,
+  Relibc dynamic linker, rpath). `RELIBC_LINK_STAGE` = `raw` (default),
+  `static-unwind` (`-lgcc_s` -> static `libgcc_eh`+`libgcc`), `shim`
+  (static-unwind + `out/shim/relibc_std_shim.o` + `--wrap=pthread_getattr_np`).
+  Compile the shim to `out/shim/relibc_std_shim.o` first.
+- `hello-std/`: probe crate (own workspace); bins `args threads tls unwind fs dlopen`.
+  ```sh
+  cd hello-std
+  RELIBC_LINK_STAGE=shim cargo build --bins -Zbuild-std=std -Zjson-target-spec \
+    --target ../targets/x86_64-unknown-linux-relibc.json --target-dir ../out/target-std
+  ```
+- Pitfall: cargo does not track `RELIBC_LINK_STAGE` or shim changes. Delete
+  `debug/build/hello-std`, `debug/hello-std*`, `debug/incremental/hello_std-*`
+  under the target dir before relinking.
+- gdb pitfall: gdb attributes symbols in Relibc's libc using the host glibc file.
+  Use `/proc/<pid>/maps` for ownership.
+- Logs are in `out/` (ignored).
 
-## Reproducing the build and C tests
+## Target spec
 
-From the Relibc checkout, put `cbindgen` on `PATH` and build the host target.
-This environment needed explicit tool names because the Makefile's default
-prefixed `x86_64-linux-gnu-ar` (and related tools) were not installed:
+`x86_64-unknown-linux-relibc.json`: llvm-target `x86_64-unknown-linux-gnu`, os
+`linux`, env `gnu`, `gnu-cc` flavor, `panic-strategy unwind`, dynamic linking,
+thread-local, tier 3. It reuses Linux `std` unchanged (the `cfg(target_os =
+"linux")` code), so every Linux libc assumption applies to Relibc.
 
-```sh
-make all TARGET=x86_64-unknown-linux-gnu \
-  CC=x86_64-linux-gnu-gcc LD=ld AR=ar NM=nm OBJCOPY=objcopy
-```
+## Std link results
 
-The successful build produced these artifacts under
-`target/x86_64-unknown-linux-gnu/`:
+| Stage | Result |
+|---|---|
+| `raw` | core/alloc/std/panic_unwind compile. Link fails: `mmap64`, `open64`, `__xpg_strerror_r`, `lseek64`, `fstat64`, `stat64` undefined. Host `libgcc_s.so.1` also drags ~30 glibc-versioned refs (`pthread_*@GLIBC_2.34`, `memcpy@GLIBC_2.14`, `_dl_find_object@GLIBC_2.35`, ...). |
+| `static-unwind` | Only the six names above plus `_dl_find_object` remain. |
+| `shim` | Links. |
 
-- `release/libc.a` and `release/libc.so`
-- `release/ld_so.o`
-- `release/crt0.o`, `release/crti.o`, and `release/crtn.o`
-- generated headers under `include/`
+### Shim contents (measurement only, not a fix)
 
-Installing the test sysroot and running the focused C test:
+- `open64`, `fstat64`, `stat64`, `lseek64`, `mmap64` forward to the plain names;
+  `__xpg_strerror_r` -> `strerror_r`.
+- `__wrap_pthread_getattr_np`: Relibc returns base NULL/size 0 for the main
+  thread on Linux (`src/pthread/mod.rs:31-47`, TODO). std's
+  `install_main_guard_linux` then underflows and aborts (exit 132). The wrap
+  reads `[stack]` from `/proc/self/maps` and `RLIMIT_STACK`.
+- `pthread_setname_np`: no-op (Relibc lacks it; std calls it for named threads).
+- `_dl_find_object`: implemented over `dl_iterate_phdr` (glibc layout, PT_LOAD
+  extent + PT_GNU_EH_FRAME). Host libgcc_eh needs it; a `-1` stub made
+  `_Unwind_Find_FDE` return NULL and every panic abort.
 
-```sh
-make -j 16 TARGET=x86_64-unknown-linux-gnu \
-  CC=x86_64-linux-gnu-gcc LD=ld AR=ar NM=nm OBJCOPY=objcopy \
-  test-once TESTBIN=bins_dynamic/stdio/printf
-```
+### Runtime probes (shim stage), all PASS
 
-**Result:** passed. The Relibc `stdio/printf` C test ran successfully with the
-installed Relibc loader and libraries.
+`hello-std` (prints, exit 0), `args`, `threads` (spawn/join, `Builder::name`;
+OS thread name not set), `tls` (`thread_local!` isolation), `unwind`
+(`catch_unwind` + panic in spawned thread; needs `_dl_find_object`), `fs`
+(create/metadata/seek/read), `dlopen` (Relibc-linked plugin via `dlopen`/`dlsym`).
+Do not `dlopen` host libs such as `libm.so.6` (resolves to host glibc, crashes).
 
-The documented `./check.sh --test --host` command was also attempted, but its
-Makefile configuration selected the unavailable `x86_64-linux-gnu-ar` before
-running tests. Direct `make` with command-line tool overrides worked around
-that. Because this checkout lives under Zag's ignored `target/` directory, an
-empty `[workspace]` section was temporarily added to the ignored checkout's
-`tests/Cargo.toml` to keep Cargo from associating the excluded test crate with
-Zag's workspace. This is a local test-harness workaround; it is not an upstream
-Relibc change.
+ABI check `probes/layout-check.c` (relibc vs glibc, x86_64): identical for
+`off_t`, `ino_t`, `mode_t`, `struct stat` size and the probed field offsets,
+`dl_phdr_info`, `Elf64_Phdr`. This supports the LFS forwarders only for those
+fields.
 
-## Relibc host test results
+## Host tests
 
-The main host test set was run with:
+`make ... test`: **three** failures (`out/host-test-full.log`):
 
-```sh
-make -j 16 TARGET=x86_64-unknown-linux-gnu \
-  CC=x86_64-linux-gnu-gcc LD=ld AR=ar NM=nm OBJCOPY=objcopy test
-```
+1. **`signals/stackoverflow`: real Relibc gap.** `MINSIGSTKSZ=2048`/`SIGSTKSZ=8096`
+   are hardcoded (`src/header/signal/constants.rs:138`); `sysconf(_SC_MINSIGSTKSZ)`
+   and `_SC_SIGSTKSZ` return -1 (`unistd/sysconf/linux.rs:326-327`). This host
+   reports `AT_MINSIGSTKSZ=3376` (glibc: 3376 / 13504). With a 2048-byte
+   altstack the SIGSEGV handler frame cannot be built: strace shows a second
+   SIGSEGV with `si_code=SI_KERNEL`, exit 139. Same test with 3376 or 8192
+   passes. Fix: derive from `AT_MINSIGSTKSZ` (glibc >= 2.34 behaviour; from
+   memory). A glibc variant also crashed at 3376, but because the handler calls
+   `printf` (test-design artifact), not sysconf.
+2. **`netdb/netdb`: environmental for Relibc.** A line-tagged copy shows one
+   failing check under Relibc: `getnetbyname("link-local")` returns NULL
+   because this host has no `/etc/networks` (the same check fails under glibc).
+   glibc additionally fails the empty-name `h_errno` check (cause not
+   verified). Side divergence: Relibc `gethostname(NULL, 0)` returns 0 with no
+   `ENAMETOOLONG` (`unistd/mod.rs:620-641`); not the cause of the exit status.
+3. **`signals/pthread_kill-self`: flaky test race, not a Relibc defect
+   (inference).** 10/100 runs failed (run was cut by timeout at ~98). The
+   failing line is `pthread_kill-self.c:72` (`handler_called == -1`); the
+   printed "Try again (11)" / "Success (0)" is stale `errno` from the macro, not
+   a `pthread_kill` error. After `sem_post(&sem_thread)` the thread can set
+   `handler_called=-1` before main polls it. My `os_tid`-publish hypothesis was
+   refuted: the child writes `os_tid` before unlocking the creation mutex that
+   `pthread_create` waits on (`pthread/mod.rs:213,248`). Not run against glibc.
 
-The test runner reported two failures:
+## Std assumptions that break
 
-- `signals/stackoverflow`: process terminated with `SIGSEGV`.
-- `netdb/netdb`: exited with status 1.
+- **pthread:** main-thread stack bounds unset (shim); no `pthread_setname_np`
+  (shim no-op). Create/join work.
+- **TLS:** `thread_local!` works per thread. `__cxa_thread_atexit_impl` exists
+  but was not tested.
+- **Unwinding:** Relibc exports no `_Unwind_*`; std needs the host's static
+  `libgcc_eh`, built for glibc, which calls `_dl_find_object` (glibc >= 2.35).
+  Shimmed. Inference: a `libgcc_eh` built for a non-glibc target would use
+  `dl_iterate_phdr` and need no shim (not built or tested).
+- **dlopen:** works for Relibc-linked libraries with absolute paths; the loader
+  special-cases `libc.so.6`.
+- **libc ABI:** LFS64 aliases and `__xpg_strerror_r` missing (shimmed).
 
-The other cases in the main test runner did not report failures. The runner also
-logged slow executions for some alarm/sleep tests. The expect-driven test phase
-was not reached after the main test set failed, and `expect` is not installed,
-so the documented full suite is not yet complete. These results are a baseline,
-not a clean pass.
+## Upstreamability (inference)
 
-## Rust probes
+A target spec alone cannot work: Relibc needs `pthread_setname_np`,
+`_dl_find_object` (or a matching libgcc_eh), LFS64 aliases, `__xpg_strerror_r`,
+main-thread stack bounds, and `AT_MINSIGSTKSZ`-based constants. Rustc would also
+need a Relibc-specific `target_env`/base spec (the Redox spec uses `base::redox`
+and is not reusable). Needs Redox and compiler-team discussion; no upstream
+attempt was made.
 
-Probe sources are in [`probes/`](probes/). Use the installed sysroot path for
-`RELIBC_SYSROOT` in the following commands.
+## Open items
 
-### `no_std`
-
-The probe defines its own `_start`, calls Relibc's `puts`, then exits with a
-Linux syscall. It avoids glibc startup objects and Rust `std`:
-
-```sh
-rustc +nightly-2026-05-24 experiments/libc-relibc/probes/no_std.rs \
-  --edition=2024 -o target/relibc-no-std \
-  -L native="$RELIBC_SYSROOT/lib" \
-  -C link-arg="-Wl,--dynamic-linker=$RELIBC_SYSROOT/lib/ld64.so.1" \
-  -C link-arg="-Wl,-rpath,$RELIBC_SYSROOT/lib" \
-  -C link-arg=-nostartfiles \
-  -C link-arg=-fuse-ld=bfd -C panic=abort
-./target/relibc-no-std
-```
-
-**Result:** linked and ran, printing `hello from Rust no_std`. The host
-rustc's default LLD rejected references to init-array boundary symbols from
-Relibc's shared library; appending `-fuse-ld=bfd` selected GNU BFD and allowed
-this probe to link.
-
-### `std`
-
-The `std` probe is a normal `println!` program. Pointing the GNU target at the
-Relibc sysroot and loader does not suffice:
-
-```sh
-rustc +nightly-2026-05-24 experiments/libc-relibc/probes/std.rs \
-  --edition=2024 -o target/relibc-std \
-  -L native="$RELIBC_SYSROOT/lib" \
-  -C link-arg="-Wl,--dynamic-linker=$RELIBC_SYSROOT/lib/ld64.so.1" \
-  -C link-arg="-Wl,-rpath,$RELIBC_SYSROOT/lib" \
-  -C link-arg=-fuse-ld=bfd -C panic=abort
-```
-
-**Result:** link failed. The host Rust `std` objects reference symbols not
-provided by the selected Relibc library, including `open64`, `fstat64`,
-`lseek64`, `stat64`, `mmap64`, and `__xpg_strerror_r`. The host GCC startup
-object also requires `__libc_start_main`. In addition, the host
-`libgcc_s.so.1` brought versioned glibc dependencies such as
-`pthread_getspecific@GLIBC_2.34`, `memcpy@GLIBC_2.14`, and `_dl_find_object@GLIBC_2.35`.
-The initial LLD attempt additionally rejected Relibc's init-array boundary
-references; using BFD removes that linker-specific error but not the missing
-ABI/runtime dependencies.
-
-This probe uses the prebuilt host `std` for the GNU target; it does **not**
-test a `std` rebuilt for a dedicated Relibc target. A custom target spec and a
-Relibc-compatible Rust runtime/toolchain would be a separate, substantial
-piece of work.
-
-## Initial gaps and remaining work
-
-1. Investigate the `signals/stackoverflow` and `netdb/netdb` failures; rerun
-   focused cases and separate Relibc defects from host/environment constraints.
-2. Install `expect` in a suitable test environment and complete the tests that
-   use it.
-3. Define a target/sysroot integration, then rebuild Rust `std` against it.
-   Audit startup, symbol aliases, TLS, pthread behavior, unwinding, dynamic
-   loading, and process/filesystem semantics rather than treating the current
-   link errors as a complete inventory.
-4. Ask Redox maintainers which Linux configurations are supported and where
-   they want compatibility work. Coordinate before proposing a rustc target or
-   default-libc change.
-5. Decide whether a dedicated target/environment is appropriate. Replacing
-   libc for existing GNU or musl targets would be a policy-level change and
-   would likely need an MCP and compiler-team discussion.
+- Upstream Relibc fixes for the gaps above; rerun without the shim.
+- Build `libgcc_eh` for a non-glibc target and retest unwinding.
+- Run the `expect` tests once `expect` is installed.
+- Root `README.md` sections 2 and 8 still say the std link fails and two host
+  tests fail; update them (outside this experiment's scope).

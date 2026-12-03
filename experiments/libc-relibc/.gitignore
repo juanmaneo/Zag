@@ -1,0 +1,3 @@
+# Local Relibc checkout and build outputs; never committed.
+relibc-src/
+out/
