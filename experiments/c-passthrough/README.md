@@ -18,7 +18,8 @@ could inform an upstream rustc proposal.
 - [x] Clear messages for failed compiles, failed links, unknown options, unsupported inputs, and missing tools
 - [ ] Broader option model (compiler/linker flag splitting, `-I`, `-l`, `-L`, etc.)
 - [ ] Integrate with Cargo and dependency/build-script handling (blocked; see [Cargo integration](#cargo-integration))
-- [ ] Archives and cross-linking (blocked; see [Archives and cross-linking](#archives-and-cross-linking))
+- [x] Mixed C/Rust AArch64 musl smoke test under QEMU with a Zig-backed `clang` wrapper
+- [ ] Archive output and driver-native cross-toolchain configuration
 - [ ] Decide whether to shell out to Clang or use a library interface
 
 ## Current prototype
@@ -123,10 +124,67 @@ and an output mode that keeps objects or archives. Neither exists.
 
 ### Archives and cross-linking
 
-Blocked. There is no archive (`ar`) output. `--target` is forwarded to Clang and
-rustc and is covered only by stub-toolchain tests. No cross-target compile or
-link has been run through this driver. The cross-compilation experiment's Zig
-results do not cover this path.
+There is no archive (`ar`) output or driver option for a target sysroot or
+linker. The following smoke test supplies the C toolchain through `PATH`.
+
+### AArch64 musl smoke test
+
+Verified on x86_64 Linux with Clang 23.1.5, rustc
+`1.102.0-nightly (c82ce1563 2026-11-27)`, Zig 0.17.1, and QEMU 11.1.3.
+Install the target for the active Rust toolchain with
+`rustup target add aarch64-unknown-linux-musl` if needed. From the repo root,
+with `zig`, `qemu-aarch64`, `file`, and `readelf` on `PATH`:
+
+```sh
+set -eu
+cargo build -p zag-driver
+work=$(mktemp -d)
+mkdir "$work/bin"
+cat > "$work/main.c" <<'EOF'
+#include <stdio.h>
+extern int rust_answer(void);
+int main(void) {
+    int n = rust_answer();
+    printf("answer=%d\n", n);
+    return n != 42;
+}
+EOF
+cat > "$work/answer.rs" <<'EOF'
+#[no_mangle]
+pub extern "C" fn rust_answer() -> i32 { 42 }
+EOF
+cat > "$work/bin/clang" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "${1-}" != '--target=aarch64-unknown-linux-musl' ]; then
+    echo 'unexpected target argument' >&2
+    exit 1
+fi
+shift
+exec zig cc -target aarch64-linux-musl "$@"
+EOF
+chmod +x "$work/bin/clang"
+PATH="$work/bin:$PATH" target/debug/zag-driver \
+    --target=aarch64-unknown-linux-musl -o "$work/app" \
+    "$work/main.c" "$work/answer.rs"
+file "$work/app"
+readelf -h "$work/app"
+qemu-aarch64 "$work/app"
+```
+
+The driver exited 0 and printed `linked <path>`. `file` reported a statically
+linked 64-bit AArch64 ELF; `readelf` reported `EXEC` and `AArch64`. QEMU
+printed `answer=42` and exited 0, confirming the call from C into Rust.
+
+Without the `PATH` override (use a fresh output path), the host Clang exited 1
+while compiling C: it picked up `/usr/include/bits/floatn.h`, which reported
+`__float128 is not supported on this target`. Passing the Rust triple directly
+to `zig cc` also failed (`UnknownOperatingSystem`). The wrapper translates only
+the leading target flag and preserves the other arguments. Unlike the
+[standalone Rust `std` probe](../cross-compilation/README.md#rust-std-probe),
+rustc here emits only an object: Zig supplies the C runtime and performs the
+final link. This does not validate Rust `std` linkage through the driver,
+Cargo integration, or other targets.
 
 ## Tests and validation
 
@@ -148,8 +206,8 @@ results do not cover this path.
    compiler and linker flags are split.
 2. Add headers and static libraries (`-I`, `.a` inputs) and check them with
    real Clang.
-3. Make target and sysroot selection compose with the cross-compilation
-   experiment, then verify one cross-link through this driver.
+3. Add target toolchain and sysroot configuration so the AArch64 musl smoke
+   test can run without a `PATH` wrapper.
 4. Compare the maintenance and distribution costs of shelling out to Clang with
    using `libclang`; do not assume the latter is preferable.
 5. Revisit whether this belongs in rustc or in a companion driver once the
