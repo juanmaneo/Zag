@@ -1,0 +1,6 @@
+# Local benchmark checkouts, logs, and captured linker inputs: large and machine-specific.
+bench/
+
+# Build outputs of the mold and wild submodule checkouts.
+mold/target/
+wild/target/
