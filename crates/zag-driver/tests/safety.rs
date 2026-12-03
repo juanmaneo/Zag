@@ -72,6 +72,7 @@ impl Fixture {
         let options = Options {
             output: output.map(Path::to_path_buf),
             target: None,
+            ..Options::default()
         };
         drive_with_options(inputs, &options, &self.tools)
     }
@@ -353,6 +354,7 @@ fn target_is_forwarded_to_clang_and_rustc() {
     let options = Options {
         output: Some(fx.dir.join("app")),
         target: Some("aarch64-unknown-linux-musl".into()),
+        ..Options::default()
     };
 
     drive_with_options(&[c_input, rust_input], &options, &fx.tools).unwrap();

@@ -99,7 +99,39 @@ ABI check `probes/layout-check.c` (relibc vs glibc, x86_64): identical for
 `dl_phdr_info`, `Elf64_Phdr`. This supports the LFS forwarders only for those
 fields.
 
+### Reproduce the `__xpg_strerror_r` export gap
+
+From this experiment directory, run `sh scripts/check-exports.sh` against the
+installed sysroot. At Relibc revision
+`fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a`, the relevant output was:
+
+```text
+MISSING __xpg_strerror_r
+PRESENT strerror_r
+```
+
+This confirms why the shim supplies a separate symbol: the shared libc exports
+`strerror_r`, not the name Rust `std` requests. This check measures symbol
+availability, not whether the two functions behave identically.
+
+The sysroot was rebuilt with `cbindgen` 0.29.4 from `out/tools/bin` on `PATH`
+(`make -C relibc-src sysroot/x86_64-unknown-linux-gnu` with the same `TARGET`,
+`CC`, `LD`, `AR`, `NM`, `OBJCOPY` overrides). A plain `make test` fails at
+the sysroot step when `cbindgen` is not on `PATH`.
+
 ## Host tests
+
+`unistd/getpass` is the only interactive test in `EXPECT_INPUT_NAMES`.
+With the prebuilt host test in place, run this from the experiment directory:
+
+```sh
+getpass=relibc-src/tests/build_x86_64-unknown-linux-gnu/bins_expect_input/unistd/getpass
+expect "$getpass.exp" "$getpass" test args
+```
+
+The invocation exited 127 (`expect: command not found`) before launching the
+binary. `make test-once` is not equivalent: its recipe uses the ordinary test
+verifier, not the Expect driver.
 
 `make ... test`: **three** failures (`out/host-test-full.log`):
 

@@ -273,6 +273,150 @@ fn parse_args_splits_inputs_and_options() {
 }
 
 #[test]
+fn include_directories_parse_in_order_and_preserve_non_utf8() {
+    use std::os::unix::ffi::OsStringExt;
+    let non_utf8 = OsString::from_vec(b"-Ibad\xff".to_vec());
+    let (inputs, options) = parse_args(vec![
+        "a.c".into(),
+        "-I".into(),
+        "first dir".into(),
+        "-Isecond".into(),
+        non_utf8,
+    ])
+    .unwrap();
+    assert_eq!(inputs, [PathBuf::from("a.c")]);
+    assert_eq!(
+        options.include_dirs,
+        [
+            PathBuf::from("first dir"),
+            PathBuf::from("second"),
+            PathBuf::from(OsString::from_vec(b"bad\xff".to_vec()))
+        ]
+    );
+}
+
+#[test]
+fn include_directory_requires_a_nonempty_value() {
+    for args in [
+        vec![OsString::from("-I")],
+        vec![OsString::from("-I"), OsString::new()],
+    ] {
+        let error = parse_args(args).unwrap_err();
+        assert!(matches!(error, DriveError::MissingIncludeDirectory));
+        assert_eq!(error.to_string(), "-I requires a directory");
+        assert!(std::error::Error::source(&error).is_none());
+    }
+}
+
+#[test]
+fn include_directories_apply_only_to_c_compilation() {
+    let tmp = TempDir::new("include-forward");
+    let log = tmp.path().join("argv.log");
+    let stub = tmp.path().join("compiler");
+    write_executable(
+        &stub,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\0' \"$@\" '' >> {} || exit 99\nfor out do :; done\nprintf stub > \"$out\"\n",
+            shell_quote(&log)
+        ),
+    );
+    let tools = tmp.tools(&stub, &stub);
+    let dirs = vec![PathBuf::from("first dir"), PathBuf::from("second")];
+    let options = Options {
+        include_dirs: dirs,
+        output: Some(tmp.path().join("app")),
+        ..Options::default()
+    };
+    let [a, b, c] = ["a.c", "b.rs", "c.c"].map(|name| tmp.path().join(name));
+    let result = drive_with_options(&[a.clone(), b.clone(), c.clone()], &options, &tools)
+        .expect("the stub tools should compile and link");
+    let [obj_a, obj_b, obj_c] = result.compiled_objects.as_slice() else {
+        panic!("expected one object per input");
+    };
+    let linked = obj_a.with_file_name("a.out");
+    let calls = fs::read(log).expect("the stub tools should record their arguments");
+    let expected = [
+        format!(
+            "-I\0first dir\0-I\0second\0-c\0{}\0-o\0{}\0\0",
+            a.display(),
+            obj_a.display()
+        ),
+        format!(
+            "--crate-type=lib\0--emit=obj\0{}\0-o\0{}\0\0",
+            b.display(),
+            obj_b.display()
+        ),
+        format!(
+            "-I\0first dir\0-I\0second\0-c\0{}\0-o\0{}\0\0",
+            c.display(),
+            obj_c.display()
+        ),
+        format!(
+            "{}\0{}\0{}\0-o\0{}\0\0",
+            obj_a.display(),
+            obj_b.display(),
+            obj_c.display(),
+            linked.display()
+        ),
+    ];
+    assert_eq!(
+        calls,
+        expected.concat().as_bytes(),
+        "only C compilation should receive the ordered include arguments"
+    );
+}
+
+#[test]
+fn include_flag_consumes_the_next_argument_verbatim() {
+    let parsed = parse_args(["a.c", "-I", "-o", "out"].map(Into::into).to_vec())
+        .expect("-I should accept an option-looking directory");
+    assert_eq!(
+        parsed,
+        (
+            vec![PathBuf::from("a.c"), PathBuf::from("out")],
+            Options {
+                include_dirs: vec![PathBuf::from("-o")],
+                ..Options::default()
+            },
+        ),
+        "-I should consume -o as a directory, not as an output flag"
+    );
+}
+
+#[test]
+fn include_directories_work_with_real_clang() {
+    let tmp = TempDir::new("include-real");
+    let first = tmp.path().join("first headers");
+    let second = tmp.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    fs::write(first.join("answer.h"), "#define ANSWER 42\n").unwrap();
+    fs::write(second.join("answer.h"), "#define ANSWER 0\n").unwrap();
+    let source = tmp.path().join("main.c");
+    fs::write(
+        &source,
+        "#include <answer.h>\nint main(void) { return ANSWER != 42; }\n",
+    )
+    .unwrap();
+    let output = tmp.path().join("app");
+    let (inputs, options) = parse_args(vec![
+        source.into_os_string(),
+        "-I".into(),
+        first.into_os_string(),
+        {
+            let mut arg = OsString::from("-I");
+            arg.push(second);
+            arg
+        },
+        "-o".into(),
+        output.clone().into_os_string(),
+    ])
+    .unwrap();
+    drive(&inputs, &options).unwrap();
+    assert!(Command::new(output).status().unwrap().success());
+}
+
+#[test]
 fn parse_args_rejects_unknown_option_and_empty_target() {
     assert!(
         parse_args(["-Wall"].map(Into::into).to_vec())
@@ -296,6 +440,7 @@ fn drive_rejects_output_that_overwrites_an_input() {
     let options = Options {
         output: Some(input.clone()),
         target: None,
+        ..Options::default()
     };
     let err = drive_with_options(&[input], &options, &tools)
         .unwrap_err()
@@ -322,6 +467,7 @@ fn drive_applies_output_and_target_to_every_tool() {
     let options = Options {
         output: Some(tmp.path().join("app")),
         target: Some("aarch64-unknown-linux-musl".into()),
+        ..Options::default()
     };
 
     let result = drive_with_options(&[c_input, rs_input], &options, &tools).unwrap();
@@ -344,6 +490,7 @@ fn drive_rejects_output_symlink_to_an_input() {
     let options = Options {
         output: Some(alias),
         target: None,
+        ..Options::default()
     };
     let err = drive_with_options(&[input], &options, &tools)
         .unwrap_err()
@@ -374,6 +521,7 @@ fn drive_accepts_output_named_like_an_object() {
     let options = Options {
         output: Some(tmp.path().join("zag-0.o")),
         target: None,
+        ..Options::default()
     };
     let result = drive_with_options(&[input], &options, &tools).unwrap();
     assert_eq!(result.executable, options.output.unwrap());
@@ -388,6 +536,7 @@ fn drive_reports_uninspectable_output() {
     let options = Options {
         output: Some(input.join("app")),
         target: None,
+        ..Options::default()
     };
     let err = drive_with_options(&[input], &options, &tools)
         .unwrap_err()
@@ -445,6 +594,11 @@ fn every_drive_error_variant_has_a_message_and_source() {
     let cases = [
         (DriveError::MissingOutputValue, "-o requires a value", false),
         (DriveError::EmptyTarget, "--target= requires a value", false),
+        (
+            DriveError::MissingIncludeDirectory,
+            "-I requires a directory",
+            false,
+        ),
         (
             DriveError::UnknownOption("-x".into()),
             "unknown option: -x",
@@ -542,6 +696,7 @@ fn drive_reports_missing_output_directory_as_staging_error() {
     let options = Options {
         output: Some(tmp.path().join("missing").join("app")),
         target: None,
+        ..Options::default()
     };
     let err = drive_with_options(&[input], &options, &tools).unwrap_err();
     assert!(matches!(err, DriveError::Staging { .. }), "got: {err}");
@@ -563,6 +718,7 @@ fn drive_reports_destination_created_during_link() {
     let options = Options {
         output: Some(executable.clone()),
         target: None,
+        ..Options::default()
     };
     let err = drive_with_options(&[input], &options, &tools).unwrap_err();
     assert!(matches!(err, DriveError::Publish { .. }), "got: {err}");
@@ -588,6 +744,7 @@ fn drive_reports_staging_cleanup_failure_after_publishing() {
     let options = Options {
         output: Some(executable.clone()),
         target: None,
+        ..Options::default()
     };
     let err = drive_with_options(&[input], &options, &tools).unwrap_err();
     assert!(matches!(err, DriveError::Cleanup { .. }), "got: {err}");

@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -50,12 +51,15 @@ pub struct Options {
     pub output: Option<PathBuf>,
     /// Target triple (`--target=`), forwarded to clang and rustc.
     pub target: Option<String>,
+    /// Header search directories (`-I`), forwarded to clang when compiling C.
+    pub include_dirs: Vec<PathBuf>,
 }
 
 /// Errors from argument parsing and driving.
 #[derive(Debug)]
 pub enum DriveError {
     MissingOutputValue,
+    MissingIncludeDirectory,
     EmptyTarget,
     UnknownOption(String),
     NoInputs,
@@ -92,6 +96,7 @@ impl fmt::Display for DriveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingOutputValue => write!(f, "-o requires a value"),
+            Self::MissingIncludeDirectory => write!(f, "-I requires a directory"),
             Self::EmptyTarget => write!(f, "--target= requires a value"),
             Self::UnknownOption(option) => write!(f, "unknown option: {option}"),
             Self::NoInputs => write!(f, "at least one input file is required"),
@@ -149,6 +154,16 @@ pub fn parse_args(args: Vec<OsString>) -> Result<(Vec<PathBuf>, Options), DriveE
             options.output = Some(PathBuf::from(
                 args.next().ok_or(DriveError::MissingOutputValue)?,
             ));
+        } else if let Some(rest) = arg.as_bytes().strip_prefix(b"-I") {
+            let dir = if rest.is_empty() {
+                args.next().ok_or(DriveError::MissingIncludeDirectory)?
+            } else {
+                OsString::from_vec(rest.to_vec())
+            };
+            if dir.is_empty() {
+                return Err(DriveError::MissingIncludeDirectory);
+            }
+            options.include_dirs.push(PathBuf::from(dir));
         } else if let Some(target) = arg.to_str().and_then(|s| s.strip_prefix("--target=")) {
             if target.is_empty() {
                 return Err(DriveError::EmptyTarget);
@@ -326,6 +341,9 @@ fn compile_c(
 ) -> Result<(), DriveError> {
     let mut command = Command::new(&tools.clang);
     clang_target(&mut command, options);
+    for dir in &options.include_dirs {
+        command.arg("-I").arg(dir);
+    }
     command.arg("-c").arg(input).arg("-o").arg(object);
     run(command, "clang", Some(input))
 }

@@ -22,11 +22,11 @@ Current implementation and investigation status:
 
 | Experiment | Status |
 |---|---|
-| [C passthrough](experiments/c-passthrough/README.md) | `.c` / `.rs` driver with `-o` and `--target=` and a host mixed-link smoke test are implemented; other flags, Cargo integration, and verified cross-linking are not. |
-| [mold linker](experiments/linker-mold/README.md) | mold 3.0.0 builds; four-project benchmarks were rerun (128/128 linker-only replays succeeded, output sizes matched), the x86_64 Linux stage1 linking UI suite passed (43 passed, 0 failed, 5 ignored), and LTO/sanitizer/linker-feature probes are recorded. AArch64 musl links/runs under QEMU; arm64 Mach-O link-only smoke test and mold #1741 repro are recorded. AArch64 glibc, real macOS runtime, MemorySanitizer, and compiler-team policy decision remain open. |
-| [Cross-compilation](experiments/cross-compilation/README.md) | Zig C and Rust `std` probes ran for AArch64 Linux musl; Cargo with a Zig linker and `cargo-zigbuild` also built and ran the probe under QEMU. Glibc runtime provisioning, a relocatable sysroot, build scripts, and broader targets remain unverified. |
-| [Relibc](experiments/libc-relibc/README.md) | Relibc builds on Linux; C and Rust `no_std` probes pass. A custom-target Rust `std` binary links/runs only with a measurement shim for missing ABI/runtime pieces; unshimmed link fails. Three host-test failures were investigated (one Relibc gap, one environmental, one inferred flaky race); expect-driven tests were not run because `expect` is unavailable. |
-| [Cranelift](experiments/rust-native-codegen/README.md) | Upstream backend built and configured tests passed on its pinned nightly (2026-11-30; two unsupported `stdarch` suites skipped). Probe comparisons are recorded: Cranelift compiled ripgrep faster in the measured clean release build, but its optimized workload ran about 6x slower and its binaries were larger. Feature/target coverage remains unmeasured. |
+| [C passthrough](experiments/c-passthrough/README.md) | The `.c` / `.rs` driver supports `-o`, `-I`, and `--target=`. Mixed C/Rust smoke tests passed on the host and under QEMU for AArch64 musl using a Zig-backed `clang` wrapper. Cargo integration and native cross-toolchain configuration remain open. |
+| [mold linker](experiments/linker-mold/README.md) | mold 3.0.0 builds; four-project benchmarks were rerun (128/128 linker-only replays succeeded, output sizes matched), the x86_64 Linux stage1 linking UI suite passed (43 passed, 0 failed, 5 ignored), and LTO/sanitizer/linker-feature probes are recorded. AArch64 musl links/runs under QEMU; arm64 Mach-O link-only smoke test and mold #1741 repro are recorded. An x86_64 Linux Clang C MemorySanitizer smoke test reported the expected uninitialized read with GNU ld, LLD, mold, and Wild. AArch64 glibc, real macOS runtime, Rust MemorySanitizer, and the compiler-team policy decision remain open. |
+| [Cross-compilation](experiments/cross-compilation/README.md) | Zig C and Rust `std` probes ran for AArch64 Linux musl; Cargo with a Zig linker and `cargo-zigbuild` also built and ran the probe under QEMU. A Cargo `build.rs` probe compiled an AArch64 C archive with `cc`, and the Rust test passed under QEMU. Linking that archive into Rust, proc macros, glibc runtime provisioning, a relocatable sysroot, and broader targets remain unverified. |
+| [Relibc](experiments/libc-relibc/README.md) | Relibc builds on Linux; C and Rust `no_std` probes pass. A custom-target Rust `std` binary links/runs only with a measurement shim for missing ABI/runtime pieces; unshimmed link fails. Three host-test failures were investigated (one Relibc gap, one environmental, one inferred flaky race); the interactive `getpass` test could not run because `expect` was unavailable. The shared libc exports `strerror_r` but not the `__xpg_strerror_r` symbol requested by Rust `std`. |
+| [Cranelift](experiments/rust-native-codegen/README.md) | Upstream backend built and configured tests passed on its pinned nightly (2026-11-30; two unsupported `stdarch` suites skipped). Probe comparisons are recorded: Cranelift compiled ripgrep faster in the measured clean release build, but its optimized workload ran about 6x slower and its binaries were larger. An x86_64 Linux panic probe caught the unwind with LLVM but not with Cranelift using either sysroot. Broader compatibility remains unmeasured. |
 
 ## 3. Facts to rely on (verified Nov 2026)
 
@@ -120,11 +120,13 @@ Build stage 1 with `./x.py build library` (or `./x build` on newer checkouts). E
 
 ### C passthrough
 
-The host-tested driver (`cargo run -p zag-driver -- [-o OUT] [--target=TRIPLE] inputs...`)
+The driver (`cargo run -p zag-driver -- [-o OUT] [-I DIR]... [--target=TRIPLE] inputs...`)
 compiles `.c` and `.rs` inputs to `zag-N.o` objects in a private staging
-directory and links them through Clang. It rejects unknown options and refuses
-to overwrite existing outputs. Other flags, Cargo integration, and verified
-cross-linking remain open.
+directory and links them through Clang. It forwards `-I DIR` and `-IDIR` in
+order to Clang for C compilation only. It rejects unknown options and refuses
+to overwrite existing outputs. A static mixed C/Rust AArch64 musl executable
+ran under QEMU using a Zig-backed `clang` wrapper. Cargo integration and
+native cross-toolchain configuration remain open.
 See the [experiment notes](experiments/c-passthrough/README.md).
 
 ### mold
@@ -133,7 +135,9 @@ On x86_64 Linux, the corrected linker shim passed the stage1 linking UI suite
 (43 passed, 0 failed, 5 ignored). Four-project benchmarks and linker-feature
 probes are recorded in the [experiment notes](experiments/linker-mold/README.md),
 along with an AArch64 musl QEMU smoke test, a link-only Mach-O probe, and a
-mold #1741 reproduction. The policy analysis and MCP draft are not a compiler-team
+mold #1741 reproduction. On x86_64 Linux, Clang C binaries linked by GNU ld,
+LLD, mold, and Wild all produced the expected MemorySanitizer diagnostic.
+Rust MemorySanitizer remains untested. The policy analysis and MCP draft are not a compiler-team
 decision; the draft is not ready to file.
 
 ### Cross-compilation
@@ -141,8 +145,11 @@ decision; the draft is not ready to file.
 The Zig C cross-link succeeded, and a static Rust `std` binary for AArch64
 Linux musl ran under QEMU. Disabling rustc's self-contained link inputs avoided
 duplicate startup symbols from rustc and Zig. Cargo workflows using a Zig linker
-and `cargo-zigbuild` also ran under QEMU. A relocatable sysroot, glibc runtime,
-build scripts, and other targets remain unverified; see the
+and `cargo-zigbuild` also ran under QEMU. A separate `build.rs` ran on the x86_64
+host and used `cc` with a target-specific Zig wrapper to build an AArch64 C
+archive. The Rust integration test passed under QEMU, but nothing calls the C
+code, so its use in the binary is unverified. Proc macros, a relocatable sysroot, the glibc runtime, and
+other targets remain unverified; see the
 [probe record](experiments/cross-compilation/README.md).
 
 ### Relibc
@@ -150,7 +157,10 @@ build scripts, and other targets remain unverified; see the
 The Linux runtime built and ran a C `printf` test and a minimal Rust `no_std`
 probe. Rebuilt `std` for a custom target links and runs only with a measurement
 shim; the unshimmed link fails. Three host-test failures were investigated,
-and expect-driven tests were not run. See the
+and the interactive `getpass` test was blocked by missing `expect`.
+`check-exports.sh` confirmed that shared `libc.so` exports `strerror_r` but
+not `__xpg_strerror_r`; the check does not establish behavioral equivalence.
+See the
 [experiment notes](experiments/libc-relibc/README.md) for the ABI gaps and caveats.
 
 ### Cranelift
@@ -158,8 +168,11 @@ and expect-driven tests were not run. See the
 The upstream backend and its sysroot built on its pinned nightly, and the
 configured tests passed with two unsupported `stdarch` suites skipped. LLVM
 comparisons cover compile time, runtime and binary size on a limited, noisy
-probe set; broader feature and target coverage remain open. Zag's default
-backend is unchanged. See the [experiment notes](experiments/rust-native-codegen/README.md).
+probe set. In one unoptimized x86_64 Linux run, LLVM caught the panic with
+`catch_unwind`. Cranelift aborted (exit 134) with its own sysroot and exited 101
+with the LLVM sysroot; the panic message printed but was not caught in either
+case. The strategy in effect was not independently established. Broader feature
+and target coverage remain open. Zag's default backend is unchanged. See the [experiment notes](experiments/rust-native-codegen/README.md).
 
 ## 9. Process notes for upstream
 

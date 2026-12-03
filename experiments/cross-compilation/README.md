@@ -120,7 +120,63 @@ What was needed, and what was checked:
 - `cargo run` printed the probe line under QEMU.
 
 Build scripts and proc macros still compile for the host with the host
-toolchain. This probe has none, so that path is not tested.
+toolchain. `cargo-probe` has none; see the build-script probe below.
+
+### Build-script probe (verified, `aarch64-unknown-linux-musl`)
+
+`cargo-buildrs-probe/` has a `build.rs` using the `cc` crate (`cc 1.12.0`
+resolved) to compile `probe_lib.c`, and writes `$OUT_DIR/info.txt` with
+`HOST`, `TARGET`, `CARGO_CFG_TARGET_ARCH`. `src/main.rs` prints it;
+`tests/cross.rs` checks it under the QEMU runner. No `unsafe`, no FFI.
+
+```sh
+cd experiments/cross-compilation/cargo-buildrs-probe
+cargo run --offline    # needs cc in the registry cache, else drop --offline
+cargo test --offline
+find target/aarch64-unknown-linux-musl -name libprobe_lib.a -exec readelf -h {} \;
+```
+
+Observed output under `qemu-aarch64`:
+
+```
+build script info: host=x86_64-unknown-linux-gnu target=aarch64-unknown-linux-musl target_arch=aarch64
+rust arch: aarch64
+```
+
+The build script ran on the x86_64 host; `cargo test` ran the test on the
+target via the runner. `probe_lib.o` extracted from `libprobe_lib.a` is an
+AArch64 ELF relocatable.
+
+Required config (`.cargo/config.toml`, beyond `cargo-probe`'s):
+
+```toml
+[env]
+CC_aarch64_unknown_linux_musl = { value = "../zig-cc-aarch64-linux-musl.sh", relative = true }
+AR_aarch64_unknown_linux_musl = "ar"
+```
+
+Limitations and failure modes seen:
+
+- Overriding `CC_aarch64_unknown_linux_musl=cc` selected the host compiler;
+  linking failed with `ld.lld: ... is incompatible with aarch64linux`. The
+  behavior with no target-specific compiler configured was not tested.
+- Pointing `CC_<target>` at `zig-aarch64-linux-musl-linker.sh` fails: `cc`
+  appends `--target=aarch64-unknown-linux-musl`, and Zig rejects it with
+  `unable to parse target query ... UnknownOperatingSystem`. The fix is
+  `zig-cc-aarch64-linux-musl.sh`, which drops `--target=*` and pins
+  `-target aarch64-linux-musl`. Not tested: `cc` versions other than 1.12.0.
+- Host `ar` successfully created the archive containing the AArch64 object.
+  `zig ar` was not tried.
+- `cc` emits `cargo:rustc-link-lib=static=probe_lib` and a
+  `cargo:rustc-link-search` directive for the archive's output directory.
+  This requests native linkage; it is not evidence that an archive member
+  was included in the executable. No Rust code references the C function,
+  and the QEMU test verifies build-script metadata, not C execution.
+- Proc macros were not tested.
+- `cargo zigbuild --offline` also built this probe with the existing config
+  and `cargo-zigbuild 0.24.1`. This does not establish which C compiler
+  wrapper it selected. The separately run `cargo test --offline` uses ordinary
+  Cargo, not `cargo-zigbuild`.
 
 ### `cargo-zigbuild` (verified, musl only)
 
@@ -271,8 +327,9 @@ Generated files are ignored by `experiments/cross-compilation/.gitignore`:
 - Provide a glibc runtime for `aarch64-linux-gnu` (distro sysroot or a
   prebuilt one) and run a dynamic binary under `qemu-aarch64 -L <sysroot>`.
   This needs `rustup target add aarch64-unknown-linux-gnu` for the Rust side.
-- Test `cargo-zigbuild` with build scripts that compile C through the `cc`
-  crate, and with `cargo test` under QEMU.
+- Identify which C compiler wrapper `cargo-zigbuild` selects for the build-script probe.
+- Link C code from a build script into the Rust binary (needs approval for
+  `unsafe` FFI), and test proc macros.
 - Repeat the musl probe for one more architecture (for example `x86_64` or
   `riscv64`) to check that the workaround is not AArch64-specific.
 - Decide whether rustc should omit its self-contained musl startup objects when

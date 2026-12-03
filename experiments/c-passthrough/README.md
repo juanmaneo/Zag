@@ -16,7 +16,8 @@ could inform an upstream rustc proposal.
 - [x] Test target flag forwarding with stub compilers
 - [x] Multiple-translation-unit test: three C files linked and run (`drive_links_three_c_translation_units_and_runs_them`)
 - [x] Clear messages for failed compiles, failed links, unknown options, unsupported inputs, and missing tools
-- [ ] Broader option model (compiler/linker flag splitting, `-I`, `-l`, `-L`, etc.)
+- [x] Ordered C header search directories via `-I <dir>` and `-I<dir>`
+- [ ] Broader option model (compiler/linker flag splitting, `-l`, `-L`, etc.)
 - [ ] Integrate with Cargo and dependency/build-script handling (blocked; see [Cargo integration](#cargo-integration))
 - [x] Mixed C/Rust AArch64 musl smoke test under QEMU with a Zig-backed `clang` wrapper
 - [ ] Archive output and driver-native cross-toolchain configuration
@@ -34,6 +35,10 @@ Flags (anything else starting with `-` is rejected as an unknown option):
 
 - `-o <path>`: executable path. Defaults to the first input with its extension
   removed (in the input's directory). A missing value is an error.
+- `-I <dir>` or `-I<dir>`: add a non-empty header search directory. May be
+  repeated; directories are passed in order to Clang for C compilation only,
+  not to rustc or the linker. A missing or empty directory is an error.
+  `-I` consumes the next argument verbatim, so `-I -o` treats `-o` as the directory.
 - `--target=<triple>`: must be non-empty. Passed to Clang as `--target=<triple>`
   (compile and link) and to rustc as `--target <triple>`.
 
@@ -101,7 +106,7 @@ linker's line above it does.
 ## Limitations
 
 This is deliberately not a complete `zig cc` implementation. There is no `-c`
-mode, no flag passthrough, no `-I`, `-l`, or `-L`, no header or library search
+mode, no general flag passthrough, no `-l` or `-L`, no library search
 model, no archive handling, and no compatibility promise. `clang` and `rustc`
 are found on `PATH` in normal use.
 
@@ -204,8 +209,7 @@ Cargo integration, or other targets.
 
 1. Specify a linker-mode CLI that accepts rustc's linker arguments. Decide how
    compiler and linker flags are split.
-2. Add headers and static libraries (`-I`, `.a` inputs) and check them with
-   real Clang.
+2. Add static libraries (`.a` inputs) and check them with real Clang.
 3. Add target toolchain and sysroot configuration so the AArch64 musl smoke
    test can run without a `PATH` wrapper.
 4. Compare the maintenance and distribution costs of shelling out to Clang with

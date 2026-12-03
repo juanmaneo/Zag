@@ -70,7 +70,13 @@ mold does implement the LLVM linker-plugin interface (`mold/elf/lto.rs` loads a 
 
 ## ThreadSanitizer smoke test
 
-`tsan-smoke.sh` builds `std` with `-Zbuild-std=std,panic_abort` and `-Zsanitizer=thread`, then relinks the leaf program per linker. The test intentionally creates a data race between two threads. GNU ld, LLD, mold, and Wild all built distinct binaries and all four executions exited with TSan's expected status 66 while reporting `ThreadSanitizer: data race`. This is not a broader sanitizer-compatibility certification. MemorySanitizer is untested.
+`tsan-smoke.sh` builds `std` with `-Zbuild-std=std,panic_abort` and `-Zsanitizer=thread`, then relinks the leaf program per linker. The test intentionally creates a data race between two threads. GNU ld, LLD, mold, and Wild all built distinct binaries and all four executions exited with TSan's expected status 66 while reporting `ThreadSanitizer: data race`. This is not a broader sanitizer-compatibility certification.
+
+## MemorySanitizer linker smoke test (2026-12-03)
+
+Command: `sh experiments/linker-mold/msan-smoke.sh`. The script compiles a small C program using Clang's `-fsanitize=memory` (PIE), which reads a freshly allocated, uninitialized integer. With Clang 23.1.5's installed x86_64 MSan runtime, GNU ld 2.47, LLD 23.1.5, mold 3.0.0 (`331ac66`), and Wild (`fd95681`) each linked the binary; all four executions exited 1 and reported `MemorySanitizer: use-of-uninitialized-value`. Logs are in ignored `bench/msan/`.
+
+This closes the basic MSan link/runtime smoke-test gap on x86_64 Linux. It tests Clang C instrumentation and linker output, not Rust's MSan-instrumented standard library or cross-platform sanitizer compatibility.
 
 ## Rustc linking smoke test and UI suite
 
@@ -157,5 +163,5 @@ The full analysis, including the distribution comparison, is in [`POLICY.md`](PO
 2. Verify the #1741 fix in a checkout that contains the fix commits, and re-run `repro-section-abs.py`.
 3. Mach-O: runtime testing needs a macOS arm64 host (or Rosetta for x86_64). Until then Mach-O stays out of scope.
 4. Expand the benchmark workload set and run on a quiet host in independent sessions before making any performance claim.
-5. Broaden sanitizer coverage; MemorySanitizer is untested.
+5. Broaden sanitizer coverage beyond the basic x86_64 Clang C MSan probe; Rust MSan and other target/runtime combinations remain untested.
 6. Decide whether to file the MCP in [`MCP-draft.md`](MCP-draft.md); it is not ready until the blockers listed there are cleared.

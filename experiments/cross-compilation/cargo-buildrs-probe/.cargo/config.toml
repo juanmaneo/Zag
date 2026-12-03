@@ -1,0 +1,12 @@
+[build]
+target = "aarch64-unknown-linux-musl"
+
+[target.aarch64-unknown-linux-musl]
+linker = "../zig-aarch64-linux-musl-linker.sh"
+rustflags = ["-C", "link-self-contained=no"]
+runner = "qemu-aarch64"
+
+[env]
+# cc-rs would use a host/unknown compiler; point it at Zig (target flag filtered).
+CC_aarch64_unknown_linux_musl = { value = "../zig-cc-aarch64-linux-musl.sh", relative = true }
+AR_aarch64_unknown_linux_musl = "ar"

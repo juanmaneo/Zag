@@ -68,8 +68,8 @@ revision and should not be needed for a standalone clone.
 ## Results still needed
 
 Compile time, runtime, and binary size are measured for three probes (see
-Results). Feature and target coverage are not measured. Expand them, documenting
-failures and workarounds rather than treating them as noise.
+Results). The panic-unwinding probe below covers one feature on one target.
+Broader compatibility remains unmeasured.
 
 ## Proposed test matrix
 
@@ -109,8 +109,8 @@ flags. Raw hyperfine JSON, `size.tsv`, `check.txt` and `env.txt` are written to
   `--edition 2024`. Single files use `-Copt-level=0` or `3`. Ripgrep uses cargo
   `--offline -p ripgrep`, with `CARGO_PROFILE_{RELEASE,DEV}_DEBUG=0` and
   `..._PANIC=abort` (the release profile in ripgrep sets `debug = 1`). Panic is
-  forced to abort because the default Cranelift build cannot unwind; the
-  `clif` wrapper also passes `-Cpanic=abort` to build scripts and proc-macros,
+  forced to abort because upstream reports unwinding as experimental and
+  panic-abort as the default. The `clif` wrapper also passes `-Cpanic=abort` to build scripts and proc-macros,
   while the LLVM rows apply it via the profile. This can slightly skew ripgrep
   build times, but not the runtime or binary size.
 - Opt levels: Cranelift maps `opt-level=0` to its no-optimization mode and every
@@ -187,7 +187,7 @@ why Cranelift's text is this large.
 ### Not measured
 
 - Feature and target coverage beyond these probes, and the upstream test suite
-  re-run (last run: commit 9901fa9).
+  re-run on other revisions (the recorded run is `a423469d`).
 - `--sysroot none`, LTO (`release-lto` in ripgrep), `codegen-units` variants,
   incremental release builds, stripped binary sizes, and other crates (tokei,
   bat).
@@ -195,6 +195,39 @@ why Cranelift's text is this large.
 - The `unsafe fn` and `impl<[A-Z]` searches are not separately verified beyond
   the matching md5.
 - Cranelift optimization levels beyond the two modes described above.
+
+## Compatibility probe: panic unwinding
+
+`probes/unwind/main.rs` calls `catch_unwind` on a function that panics and
+checks the original `&str` payload. The script does not explicitly pass
+`-Cpanic=abort`; the `clif` wrapper may supply its own flags. From `experiments/rust-native-codegen`, run `sh probes/unwind.sh` with the
+pinned backend build available at `work/rustc_codegen_cranelift/dist` (copy
+`dist/` there if built outside the workspace). Each run writes a fresh
+`work/results/unwind-<UTC stamp>-<pid>.txt` (git-ignored) and a matching fresh
+`work/out/unwind-<UTC stamp>-<pid>/` for per-config build and run logs. Existing
+files are never overwritten.
+
+Results (`nightly-2026-11-30`, x86_64-unknown-linux-gnu, `-Copt-level=0`, one run):
+
+| Config | build exit | run exit | `caught unwind probe` |
+|---|---|---|---|
+| llvm | 0 | 0 | yes |
+| clif (Cranelift sysroot) | 0 | 134 (abort) | no |
+| clif-llvmstd (LLVM sysroot) | 0 | 101 | no |
+| clif-llvmstd, explicit `-Cpanic=unwind` | 0 | 101 | no |
+
+Limitations:
+
+- The logs show exit codes, the panic message (printed in every Cranelift row),
+  and that the `caught unwind probe` success marker was not printed. This does
+  not establish whether the panic was caught or the payload check failed. The
+  panic strategy in effect was not independently established, so this does not prove that
+  unwinding is unsupported. The `clif` exit 134 (SIGABRT) is consistent with,
+  but does not prove, upstream's panic-abort default.
+- Passing `-Cpanic=unwind` explicitly did not change the recorded
+  `clif-llvmstd` exit code or success-marker result.
+- This does not identify the cause of the differing exit codes or test
+  experimental unwinding builds, other targets, or optimization levels.
 
 ## Constraints and next steps
 
