@@ -2,20 +2,16 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+
+mod common;
 
 use zag_driver::{DriveError, DriveResult, Options, Toolchain, drive_with_options, parse_args};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-// Stubs are written and then exec'd; a fork in a concurrent test can inherit an
-// open write fd and make exec fail with ETXTBSY, so fixtures run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
 struct Fixture {
     dir: PathBuf,
     tools: Toolchain,
     log: PathBuf,
-    _serial: MutexGuard<'static, ()>,
 }
 
 fn write_stub(path: &Path, log: &Path, body: &str) {
@@ -23,13 +19,12 @@ fn write_stub(path: &Path, log: &Path, body: &str) {
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nfor out do :; done\n{body}\n",
         log.display()
     );
-    fs::write(path, script).unwrap();
+    common::write_script(path, &script);
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 impl Fixture {
     fn new(label: &str) -> Self {
-        let serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!(
             "zag-driver-safety-{label}-{}-{}",
             std::process::id(),
@@ -47,7 +42,6 @@ impl Fixture {
             dir,
             tools: Toolchain { clang, rustc },
             log,
-            _serial: serial,
         }
     }
 
@@ -299,6 +293,10 @@ fn leftover_staging_directory_is_never_reused() {
 
 #[test]
 fn cleanup_failure_keeps_published_executable_and_reports_staging() {
+    if common::rerun_unprivileged("cleanup_failure_keeps_published_executable_and_reports_staging")
+    {
+        return;
+    }
     let fx = Fixture::new("cleanup-fail");
     let input = fx.input("main.c", "");
     let executable = fx.dir.join("app");
