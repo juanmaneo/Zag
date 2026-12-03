@@ -1,0 +1,8 @@
+[build]
+target = "aarch64-unknown-linux-musl"
+
+[target.aarch64-unknown-linux-musl]
+# Relative to the directory that contains this .cargo/ directory.
+linker = "../zig-aarch64-linux-musl-linker.sh"
+rustflags = ["-C", "link-self-contained=no"]
+runner = "qemu-aarch64"

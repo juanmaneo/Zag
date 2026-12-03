@@ -1,0 +1,8 @@
+[package]
+name = "zag-cargo-cross-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone package: keeps Cargo from attaching this probe to the Zag workspace.
+[workspace]
