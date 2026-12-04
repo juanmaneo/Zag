@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -18,12 +18,14 @@ const NEVER: &str = "no-such-call";
 const LLVM_COV_ALL: &str = "llvm-cov --workspace --all-targets --fail-uncovered-lines=0 --fail-uncovered-regions=0 --fail-uncovered-functions=0 --ignore-filename-regex=src/main\\.rs$";
 
 struct Sandbox {
+    root: PathBuf,
     bin_dir: PathBuf,
     log: PathBuf,
 }
 
 fn sandbox(name: &str, with_cargo: bool) -> Sandbox {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&root);
     let bin_dir = root.join("bin");
     fs::create_dir_all(&bin_dir).expect("create sandbox bin dir");
     let log = root.join("log");
@@ -33,12 +35,31 @@ fn sandbox(name: &str, with_cargo: bool) -> Sandbox {
         fs::write(&cargo, FAKE_CARGO).expect("write fake cargo");
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("chmod fake cargo");
     }
-    Sandbox { bin_dir, log }
+    Sandbox { root, bin_dir, log }
+}
+
+fn touch(path: &Path) {
+    fs::create_dir_all(path.parent().expect("parent dir")).expect("create dirs");
+    fs::write(path, "").expect("write file");
+}
+
+/// Builds a fixture with real targets, look-alikes and a symlink trap.
+fn experiment_tree(sandbox: &Sandbox) {
+    let root = &sandbox.root;
+    touch(&root.join("experiments/alpha/target/CACHEDIR.TAG"));
+    touch(&root.join("experiments/alpha/target/nested/target/CACHEDIR.TAG"));
+    touch(&root.join("experiments/beta/deep/gamma/target/CACHEDIR.TAG"));
+    touch(&root.join("experiments/beta/src/target/lib.rs"));
+    touch(&root.join("experiments/beta/notes/cache/CACHEDIR.TAG"));
+    touch(&root.join("outside/CACHEDIR.TAG"));
+    fs::create_dir_all(root.join("experiments/linked")).expect("create linked dir");
+    symlink(root.join("outside"), root.join("experiments/linked/target")).expect("symlink");
 }
 
 fn xtask(sandbox: &Sandbox, fail_on: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
+        .current_dir(&sandbox.root)
         .env("PATH", &sandbox.bin_dir)
         .env("FAKE_LOG", &sandbox.log)
         .env("FAKE_FAIL", fail_on)
@@ -181,4 +202,80 @@ fn missing_cargo_is_a_spawn_error_in_ci() {
     let output = xtask(&sandbox, NEVER, &["ci"]);
     assert!(!output.status.success(), "missing cargo must fail");
     assert!(stderr(&output).contains("failed to run cargo fmt"));
+}
+
+#[test]
+fn clean_removes_root_and_every_experiment_target() {
+    let sandbox = sandbox("clean", true);
+    experiment_tree(&sandbox);
+    let output = xtask(&sandbox, NEVER, &["clean"]);
+    assert!(
+        output.status.success(),
+        "clean must succeed: {}",
+        stderr(&output)
+    );
+    assert_eq!(
+        calls(&sandbox),
+        [
+            "clean",
+            "clean --target-dir experiments/alpha/target",
+            "clean --target-dir experiments/beta/deep/gamma/target",
+        ]
+    );
+}
+
+#[test]
+fn clean_without_experiments_only_cleans_root() {
+    let sandbox = sandbox("clean-bare", true);
+    let output = xtask(&sandbox, NEVER, &["clean"]);
+    assert!(output.status.success(), "clean must succeed");
+    assert_eq!(calls(&sandbox), ["clean"]);
+}
+
+#[test]
+fn clean_reports_unreadable_experiments_before_deleting() {
+    let sandbox = sandbox("clean-file", true);
+    touch(&sandbox.root.join("experiments"));
+    let output = xtask(&sandbox, NEVER, &["clean"]);
+    assert!(
+        !output.status.success(),
+        "a file named experiments must fail"
+    );
+    assert!(stderr(&output).contains("failed to read experiments"));
+    assert!(calls(&sandbox).is_empty(), "nothing may be cleaned");
+}
+
+#[test]
+fn clean_stops_when_root_clean_fails() {
+    let sandbox = sandbox("clean-root-fail", true);
+    experiment_tree(&sandbox);
+    let output = xtask(&sandbox, "clean", &["clean"]);
+    assert!(!output.status.success(), "failing root clean must fail");
+    assert!(stderr(&output).contains("cargo clean failed"));
+    assert_eq!(calls(&sandbox), ["clean"]);
+}
+
+#[test]
+fn clean_stops_when_experiment_clean_fails() {
+    let sandbox = sandbox("clean-target-fail", true);
+    experiment_tree(&sandbox);
+    let output = xtask(
+        &sandbox,
+        "clean --target-dir experiments/alpha/target",
+        &["clean"],
+    );
+    assert!(!output.status.success(), "failing target clean must fail");
+    assert_eq!(
+        calls(&sandbox),
+        ["clean", "clean --target-dir experiments/alpha/target"],
+        "later targets must not be cleaned"
+    );
+}
+
+#[test]
+fn missing_cargo_is_a_spawn_error_in_clean() {
+    let sandbox = sandbox("no-cargo-clean", false);
+    let output = xtask(&sandbox, NEVER, &["clean"]);
+    assert!(!output.status.success(), "missing cargo must fail");
+    assert!(stderr(&output).contains("failed to run cargo clean"));
 }

@@ -27,3 +27,16 @@ fn cargo_failure_has_no_cause() {
         "a non-zero exit has no underlying cause"
     );
 }
+
+#[test]
+fn io_error_exposes_io_cause() {
+    let err = XtaskError::Io {
+        path: "experiments".into(),
+        source: io::Error::from(io::ErrorKind::NotADirectory),
+    };
+    let cause = err.source().expect("io error must expose its cause");
+    assert_eq!(
+        cause.to_string(),
+        io::Error::from(io::ErrorKind::NotADirectory).to_string()
+    );
+}

@@ -73,7 +73,7 @@ zag/
 │   ├── cross-compilation/
 │   ├── libc-relibc/
 │   └── rust-native-codegen/
-├── xtask/                    # build/CI tasks: coverage, ci
+├── xtask/                    # build/CI tasks: coverage, ci, clean
 ├── vendor/
 │   └── rust/                 # submodule: rust-lang/rust
 └── patches/                  # per-experiment format-patch series
@@ -213,6 +213,13 @@ bash). Run via the cargo alias:
   not measured by this gate.
 - `cargo xtask ci` — `cargo fmt --check`, `cargo clippy -D warnings`, then
   coverage. This is the gate every change must pass.
+- `cargo xtask clean` — `cargo clean` for the root workspace, then
+  `cargo clean --target-dir` for each experiment cache. A cache is a directory
+  named `target` that contains `CACHEDIR.TAG`, so source modules such as
+  `src/target` are kept. Discovery runs under `experiments/` first, so nothing
+  is deleted if it fails. Symlinks are not followed, and unreadable entries are
+  skipped silently. Run it from the repository root; the paths are relative to
+  the working directory. `vendor/rust` build output is not covered.
 
 Conventions that make the thresholds reachable:
 
