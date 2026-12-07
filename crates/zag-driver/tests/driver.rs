@@ -9,8 +9,8 @@ use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zag_driver::{
-    DriveError, Options, Toolchain, banner, drive, drive_with_options, drive_with_toolchain,
-    parse_args,
+    CliResult, DriveError, Options, Toolchain, banner, drive, drive_with_options,
+    drive_with_toolchain, parse_args, run_cli, run_cli_with_toolchain,
 };
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -261,6 +261,122 @@ fn drive_reports_missing_linker_executable() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("failed to run clang linker:"));
+}
+
+#[test]
+fn linker_forwards_rustc_arguments_without_parsing_or_rewriting() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let tmp = TempDir::new("linker-forward");
+    let log = tmp.path().join("argv.log");
+    let clang = tmp.path().join("clang");
+    write_executable(
+        &clang,
+        &format!("#!/bin/sh\nprintf '%s\\0' \"$@\" > {}\n", shell_quote(&log)),
+    );
+    let args = vec![
+        "-m64".into(),
+        "-Wl,--as-needed".into(),
+        "-lgcc_s".into(),
+        "-o".into(),
+        "binary with spaces".into(),
+        OsString::from_vec(b"arg\xff".to_vec()),
+    ];
+
+    let mut cli_args = vec![OsString::from("linker")];
+    cli_args.extend(args.iter().cloned());
+    assert_eq!(
+        run_cli_with_toolchain(cli_args, &tmp.tools(&clang, &clang)).unwrap(),
+        CliResult::Linker
+    );
+
+    let mut expected = Vec::new();
+    for arg in &args {
+        expected.extend_from_slice(arg.as_os_str().as_bytes());
+        expected.push(0);
+    }
+    assert_eq!(fs::read(log).unwrap(), expected);
+}
+
+#[test]
+fn linker_uses_the_default_clang_toolchain() {
+    let tmp = TempDir::new("linker-default");
+    let source = tmp.path().join("main.c");
+    let output = tmp.path().join("app");
+    fs::write(&source, "int main(void) { return 0; }\n").unwrap();
+    assert_eq!(
+        run_cli(
+            [
+                "linker".into(),
+                "-x".into(),
+                "c".into(),
+                source.clone().into_os_string(),
+                "-o".into(),
+                output.clone().into_os_string(),
+            ]
+            .into()
+        )
+        .unwrap(),
+        CliResult::Linker
+    );
+
+    assert!(Command::new(output).status().unwrap().success());
+}
+
+#[test]
+fn linker_reports_clang_failure() {
+    let (tmp, tools, _) = setup("linker-failure", 0, 1, 0);
+    let err = run_cli_with_toolchain(
+        vec![
+            "linker".into(),
+            "-o".into(),
+            tmp.path().join("app").into_os_string(),
+        ],
+        &tools,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        DriveError::ToolFailed {
+            tool: "clang linker",
+            input: None,
+            ..
+        }
+    ));
+    assert_eq!(err.to_string(), "clang linker failed: exit status: 1");
+}
+
+#[test]
+fn cli_source_mode_returns_the_linked_executable() {
+    let (tmp, tools, _) = setup("cli-source", 0, 0, 0);
+    let input = tmp.path().join("main.c");
+    let output = tmp.path().join("app");
+    fs::write(&input, "").unwrap();
+
+    let result = run_cli_with_toolchain(
+        vec![
+            input.into_os_string(),
+            "-o".into(),
+            output.clone().into_os_string(),
+        ],
+        &tools,
+    )
+    .unwrap();
+
+    assert_eq!(result, CliResult::Linked(output));
+}
+
+#[test]
+fn cli_source_mode_propagates_parse_and_drive_errors() {
+    let (tmp, tools, log) = setup("cli-errors", 0, 0, 0);
+
+    let parse_error = run_cli_with_toolchain(vec!["-unknown".into()], &tools).unwrap_err();
+    assert!(matches!(parse_error, DriveError::UnknownOption(_)));
+
+    let drive_error = run_cli_with_toolchain(Vec::new(), &tools).unwrap_err();
+    assert!(matches!(drive_error, DriveError::NoInputs));
+    assert!(fs::read_to_string(log).unwrap().is_empty());
+    drop(tmp);
 }
 
 #[test]

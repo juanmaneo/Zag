@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod common;
@@ -392,5 +393,28 @@ fn cli_rejects_linker_flags_that_rustc_passes_to_cc() {
     assert!(
         matches!(&err, DriveError::UnknownOption(option) if option == "-m64"),
         "got: {err}"
+    );
+}
+
+#[test]
+fn cli_linker_mode_forwards_rustc_arguments_to_clang() {
+    let fx = Fixture::new("linker-mode");
+    let output = fx.dir.join("app");
+    let result = Command::new(env!("CARGO_BIN_EXE_zag-driver"))
+        .args(["linker", "-m64", "-Wl,--as-needed", "-o"])
+        .arg(&output)
+        .env("PATH", &fx.dir)
+        .output()
+        .unwrap();
+
+    assert!(
+        result.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(output.exists());
+    assert_eq!(
+        fx.calls(),
+        format!("-m64 -Wl,--as-needed -o {}\n", output.display())
     );
 }

@@ -22,7 +22,7 @@ Current implementation and investigation status:
 
 | Experiment | Status |
 |---|---|
-| [C passthrough](experiments/c-passthrough/README.md) | The `.c` / `.rs` driver supports `-o`, `-I`, and `--target=`. Mixed C/Rust smoke tests passed on the host and under QEMU for AArch64 musl using a Zig-backed `clang` wrapper. Cargo integration and native cross-toolchain configuration remain open. |
+| [C passthrough](experiments/c-passthrough/README.md) | The `.c` / `.rs` driver supports `-o`, `-I`, and `--target=`; a separate `linker` mode forwards rustc's linker arguments unchanged to Clang. Mixed C/Rust smoke tests passed on the host and under QEMU for AArch64 musl using a Zig-backed `clang` wrapper. Cargo C compilation/archive integration and native cross-toolchain configuration remain open. |
 | [mold linker](experiments/linker-mold/README.md) | mold 3.0.0 builds; four-project benchmarks were rerun (128/128 linker-only replays succeeded, output sizes matched), the x86_64 Linux stage1 linking UI suite passed (43 passed, 0 failed, 5 ignored), and LTO/sanitizer/linker-feature probes are recorded. AArch64 musl links/runs under QEMU; arm64 Mach-O link-only smoke test and mold #1741 repro are recorded. An x86_64 Linux Clang C MemorySanitizer smoke test reported the expected uninitialized read with GNU ld, LLD, mold, and Wild. AArch64 glibc, real macOS runtime, Rust MemorySanitizer, and the compiler-team policy decision remain open. |
 | [Cross-compilation](experiments/cross-compilation/README.md) | Zig C and Rust `std` probes ran for AArch64 Linux musl; Cargo with a Zig linker and `cargo-zigbuild` also built and ran the probe under QEMU. A Cargo `build.rs` probe compiled an AArch64 C archive with `cc`, and the Rust test passed under QEMU. Linking that archive into Rust, proc macros, glibc runtime provisioning, a relocatable sysroot, and broader targets remain unverified. |
 | [Relibc](experiments/libc-relibc/README.md) | Relibc builds on Linux; C and Rust `no_std` probes pass. A custom-target Rust `std` binary links/runs only with a measurement shim for missing ABI/runtime pieces; unshimmed link fails. Three host-test failures were investigated (one Relibc gap, one environmental, one inferred flaky race); the interactive `getpass` test could not run because `expect` was unavailable. The shared libc exports `strerror_r` but not the `__xpg_strerror_r` symbol requested by Rust `std`. |
@@ -125,8 +125,10 @@ compiles `.c` and `.rs` inputs to `zag-N.o` objects in a private staging
 directory and links them through Clang. It forwards `-I DIR` and `-IDIR` in
 order to Clang for C compilation only. It rejects unknown options and refuses
 to overwrite existing outputs. A static mixed C/Rust AArch64 musl executable
-ran under QEMU using a Zig-backed `clang` wrapper. Cargo integration and
-native cross-toolchain configuration remain open.
+ran under QEMU using a Zig-backed `clang` wrapper. The separate `linker`
+subcommand forwards rustc's linker arguments unchanged to Clang; Cargo C
+compilation/archive integration and native cross-toolchain configuration
+remain open.
 See the [experiment notes](experiments/c-passthrough/README.md).
 
 ### mold

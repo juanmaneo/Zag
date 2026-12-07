@@ -18,7 +18,8 @@ could inform an upstream rustc proposal.
 - [x] Clear messages for failed compiles, failed links, unknown options, unsupported inputs, and missing tools
 - [x] Ordered C header search directories via `-I <dir>` and `-I<dir>`
 - [ ] Broader option model (compiler/linker flag splitting, `-l`, `-L`, etc.)
-- [ ] Integrate with Cargo and dependency/build-script handling (blocked; see [Cargo integration](#cargo-integration))
+- [x] Add a linker mode that forwards rustc's linker arguments to Clang unchanged
+- [ ] Integrate C compilation/archive output with Cargo dependency and build-script handling (see [Cargo integration](#cargo-integration))
 - [x] Mixed C/Rust AArch64 musl smoke test under QEMU with a Zig-backed `clang` wrapper
 - [ ] Archive output and driver-native cross-toolchain configuration
 - [ ] Decide whether to shell out to Clang or use a library interface
@@ -31,7 +32,20 @@ Run the driver with source paths, for example:
 cargo run -p zag-driver -- -o app path/to/main.c path/to/module.rs
 ```
 
-Flags (anything else starting with `-` is rejected as an unknown option):
+For linker-wrapper use, invoke `zag-driver linker` followed by the arguments
+rustc would pass to its configured linker. The subcommand forwards every
+argument, including non-UTF-8 arguments, to Clang without parsing or rewriting:
+
+```sh
+#!/bin/sh
+exec /path/to/zag-driver linker "$@"
+```
+
+Point Cargo's target `linker` setting at that wrapper. It provides the linker
+handoff only; the wrapper does not compile C sources or create archives for a
+Cargo `build.rs`.
+
+Source-mode flags (anything else starting with `-` is rejected as an unknown option):
 
 - `-o <path>`: executable path. Defaults to the first input with its extension
   removed (in the input's directory). A missing value is an error.
@@ -112,20 +126,15 @@ are found on `PATH` in normal use.
 
 ### Cargo integration
 
-Blocked. The driver cannot sit between Cargo and rustc:
+Partially unblocked. The `linker` subcommand forwards rustc's linker arguments
+to Clang unchanged. Cargo invokes a configured linker without a subcommand, so
+select it through a small wrapper script that runs `zag-driver linker "$@"`.
 
-- rustc invokes its linker with flags such as `-m64`, `-Wl,--as-needed`, and
-  `-lgcc_s`. `rustc --print link-args` for a hello-world binary lists 22
-  dash-prefixed arguments on this host. The driver rejects every unknown
-  dash-prefixed argument, so it cannot be used as `linker = ...` in
-  `.cargo/config.toml`.
-- The driver only writes executables. It has no compile-only or archive mode
-  and deletes its objects, so a `build.rs` has nothing to pass to
-  `cargo:rustc-link-lib=static=...`. A build script could call Clang itself,
-  but that bypasses the driver.
-
-Unblocking this needs a linker-mode CLI that accepts rustc's linker arguments
-and an output mode that keeps objects or archives. Neither exists.
+This supports Cargo's final-link handoff, but does not yet provide a C compiler
+interface to `build.rs`: the source driver writes only executables and removes
+its temporary objects. A build script still needs to compile C and produce an
+archive itself before Cargo can link it. The wrapper also assumes Clang accepts
+the linker arguments rustc emits for the selected target/toolchain.
 
 ### Archives and cross-linking
 
@@ -207,10 +216,9 @@ Cargo integration, or other targets.
 
 ## Next steps
 
-1. Specify a linker-mode CLI that accepts rustc's linker arguments. Decide how
-   compiler and linker flags are split.
-2. Add static libraries (`.a` inputs) and check them with real Clang.
-3. Add target toolchain and sysroot configuration so the AArch64 musl smoke
+1. Add static-library/archive output and input handling, then verify that a
+   Cargo `build.rs`-produced C archive is linked and called from Rust.
+2. Add target toolchain and sysroot configuration so the AArch64 musl smoke
    test can run without a `PATH` wrapper.
 4. Compare the maintenance and distribution costs of shelling out to Clang with
    using `libclang`; do not assume the latter is preferable.

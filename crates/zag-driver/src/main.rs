@@ -3,10 +3,11 @@
 use std::process::exit;
 
 fn main() {
-    let result = zag_driver::parse_args(std::env::args_os().skip(1).collect())
-        .and_then(|(inputs, options)| zag_driver::drive(&inputs, &options));
-    match result {
-        Ok(result) => println!("linked {}", result.executable.display()),
+    match zag_driver::run_cli(std::env::args_os().skip(1).collect()) {
+        Ok(zag_driver::CliResult::Linked(executable)) => {
+            println!("linked {}", executable.display());
+        }
+        Ok(zag_driver::CliResult::Linker) => {}
         Err(err) => {
             eprintln!("zag-driver: {err}");
             exit(1);

@@ -195,6 +195,42 @@ pub fn drive_with_toolchain(
     drive_with_options(inputs, &Options::default(), tools)
 }
 
+/// Result of dispatching one command-line invocation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CliResult {
+    /// The source driver linked this executable.
+    Linked(PathBuf),
+    /// Rustc linker arguments were forwarded to Clang.
+    Linker,
+}
+
+/// Dispatch the driver CLI using the default toolchain.
+pub fn run_cli(args: Vec<OsString>) -> Result<CliResult, DriveError> {
+    run_cli_with_toolchain(args, &Toolchain::default())
+}
+
+/// Dispatch the driver CLI using an explicit toolchain.
+pub fn run_cli_with_toolchain(
+    args: Vec<OsString>,
+    tools: &Toolchain,
+) -> Result<CliResult, DriveError> {
+    if args.first().is_some_and(|arg| arg == "linker") {
+        linker_with_toolchain(&args[1..], tools)?;
+        Ok(CliResult::Linker)
+    } else {
+        let (inputs, options) = parse_args(args)?;
+        let result = drive_with_options(&inputs, &options, tools)?;
+        Ok(CliResult::Linked(result.executable))
+    }
+}
+
+/// Forward rustc's linker arguments unchanged to Clang.
+pub fn linker_with_toolchain(args: &[OsString], tools: &Toolchain) -> Result<(), DriveError> {
+    let mut command = Command::new(&tools.clang);
+    command.args(args);
+    run(command, "clang linker", None)
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     C,
